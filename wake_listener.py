@@ -158,6 +158,20 @@ def device_id() -> str:
     return os.environ.get("DEVICE_ID", "")
 
 
+def _heap_trim():
+    """Return unused glibc pages without resetting the decoder or changing its history."""
+    if sys.platform != "linux" or os.environ.get("VOSK_TRIM_IDLE") != "1":
+        return None
+    try:
+        import ctypes
+        trim = ctypes.CDLL(None).malloc_trim
+        trim.argtypes = [ctypes.c_size_t]
+        trim.restype = ctypes.c_int
+        return trim
+    except (ImportError, OSError, AttributeError):
+        return None
+
+
 async def main() -> None:
     from vosk import KaldiRecognizer, Model, SetLogLevel
 
@@ -189,6 +203,8 @@ async def main() -> None:
     # reinterpret a cropped tail of a long utterance as a separate command.
     segment = bytearray()
     max_bytes = 6 * 32000
+    trim = _heap_trim()
+    next_trim = loop.time() + 300
 
     async def process(text: str) -> None:
         nonlocal dev, last_fire, fail_until, fail_gap
@@ -220,6 +236,19 @@ async def main() -> None:
         jobs.add(job)
         job.add_done_callback(jobs.discard)
 
+    async def endpoint(text: str) -> None:
+        nonlocal next_trim, trim
+        await process(text)
+        # Только на естественной границе и уже после обработки команды.
+        # Никакого принудительного окончания фразы или пересоздания модели.
+        if trim is not None and loop.time() >= next_trim:
+            next_trim = loop.time() + 300
+            try:
+                await asyncio.to_thread(trim, 0)
+            except Exception:
+                trim = None
+                log.warning("Освобождение свободных страниц Vosk отключено", exc_info=True)
+
     while True:
         try:
             data, addr = await asyncio.wait_for(loop.sock_recvfrom(sock, 65536), timeout=0.25)
@@ -232,7 +261,7 @@ async def main() -> None:
                 try:
                     text = (json.loads(rec.FinalResult()).get("text") or "").lower()
                     rec.Reset()
-                    await process(text)
+                    await endpoint(text)
                 except Exception:
                     log.warning("Vosk flush упал, recognizer сброшен", exc_info=True)
                     try:
@@ -267,7 +296,7 @@ async def main() -> None:
             segment.extend(data[:max_bytes + 1 - len(segment)])
         try:
             if rec.AcceptWaveform(data):
-                await process(json.loads(rec.Result()).get("text") or "")
+                await endpoint(json.loads(rec.Result()).get("text") or "")
         except Exception:
             log.warning("Vosk decode упал, recognizer сброшен", exc_info=True)
             segment.clear()

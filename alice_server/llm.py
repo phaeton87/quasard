@@ -129,6 +129,7 @@ class Dialog:
         self._primary_retry_at = 0.0
         self._warmed = None
         self._warm_retry_at = 0.0
+        self._warm_dialog_key = None
         self._warming = False
         self._last_fallback_ms = None
         self._last_answer = None
@@ -182,7 +183,8 @@ class Dialog:
         return self._system_prompt() + _DIALOG_RULES + _LOCAL_RULES + "\n" + day
 
     def _generation(self, dt):
-        return self._prompt_mtime, _qwen_pids(), dt.date()
+        return (self._prompt_mtime, _qwen_pids(), dt.date(), self.cfg.fallback_base_url,
+                self.cfg.fallback_model, self.cfg.semantic_commands, self.cfg.plan_base_url, self.cfg.plan_model)
 
     async def warm_local(self):
         """Прогреть только локальные инструкции, без истории и запросов пользователей."""
@@ -197,7 +199,10 @@ class Dialog:
         self._warming = True
         try:
             # Диалог готовим первым. Не вызываем обработчики действий.
-            prompts = [(system, False)]
+            # После недоступного JSON-ответа повторяем только подготовку
+            # команды. Без PID нельзя доказать, что прежний процесс жив.
+            dialog_key = (generation, system)
+            prompts = [] if generation[1] and self._warm_dialog_key == dialog_key else [(system, False)]
             if (self.cfg.semantic_commands and self.cfg.plan_model == self.cfg.fallback_model
                     and self.cfg.plan_base_url.rstrip("/") == self.cfg.fallback_base_url.rstrip("/")):
                 from .command_plan import _PROMPT
@@ -211,7 +216,10 @@ class Dialog:
                         answer = "".join([part async for part in tokens])
                     if not answer or (json_mode and json.loads(answer) != {"action": "none", "arg": ""}):
                         raise ValueError("unexpected warmup response")
+                    if not json_mode:
+                        self._warm_dialog_key = dialog_key
             self._warmed = generation
+            self._warm_dialog_key = None
             log.info("Локальная резервная модель прогрета, шаблонов %d", len(prompts))
         except Exception as exc:
             self._warm_retry_at = time.monotonic() + 60

@@ -6,6 +6,7 @@ quasard использует его при [tts] engine = "openai", base_url = "
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 import io
 import os
 import sys
@@ -56,7 +57,13 @@ def speech(body: SpeechIn) -> Response:
     speakers = list(getattr(model, "speakers", ()) or ())
     requested = body.voice or ""
     speaker = requested if requested in speakers else SPEAKER
-    audio = model.apply_tts(text=body.input, speaker=speaker, sample_rate=SAMPLE_RATE)
+    # На проверенной CPU-сборке не удерживаем планы оптимизации TorchScript.
+    # Флаг задаётся только для этого сервиса. Состояние рабочего потока
+    # восстанавливается даже при ошибке синтеза.
+    simple = (os.environ.get("SILERO_CPU_SIMPLE_JIT") == "1" and not torch.cuda.is_available()
+              and hasattr(torch.jit, "optimized_execution"))
+    with torch.jit.optimized_execution(False) if simple else nullcontext():
+        audio = model.apply_tts(text=body.input, speaker=speaker, sample_rate=SAMPLE_RATE)
     buf = io.BytesIO()
     sf.write(buf, audio.cpu().numpy(), SAMPLE_RATE, format="WAV")
     return Response(content=buf.getvalue(), media_type="audio/wav")

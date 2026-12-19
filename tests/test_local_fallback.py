@@ -116,6 +116,39 @@ class LocalFallbackTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(d.local_stats()["warmed"])
         self.assertEqual(d._primary_retry_at, 0)
 
+    async def test_failed_planner_reuses_only_the_unchanged_resident_dialog(self):
+        d = self.dialog
+        for scenario in ("same", "restart", "no-pid", "model", "prompt"):
+            with self.subTest(scenario=scenario):
+                d._warmed = None
+                self.pids.return_value = () if scenario == "no-pid" else ("2", "3")
+                calls = []
+
+                async def warm(messages, *, fallback, max_tokens, json_mode):
+                    calls.append(json_mode)
+                    if json_mode and calls.count(True) == 1:
+                        yield "not json"
+                    else:
+                        yield '{"action":"none","arg":""}' if json_mode else "Да."
+
+                d._tokens = warm
+                await d.warm_local()
+                self.assertFalse(d.local_stats()["warmed"])
+                self.assertEqual(calls, [False, True])
+                if scenario == "restart":
+                    self.pids.return_value = ("2", "4")
+                if scenario == "model":
+                    self.cfg.plan_model = self.cfg.fallback_model = "new"
+                if scenario == "prompt":
+                    self.cfg.system_prompt = "Другие инструкции"
+                d._warm_retry_at = 0
+                await d.warm_local()
+                self.assertTrue(d.local_stats()["warmed"])
+                self.assertEqual(calls, [False, True, True] if scenario == "same"
+                                 else [False, True, False, True])
+                self.assertIsNone(d._warm_dialog_key)
+                self.assertEqual(d._primary_retry_at, 0)
+
     async def test_real_request_uses_warmed_prefix_and_fresh_per_user_data(self):
         d = self.dialog
         await d.warm_local()
