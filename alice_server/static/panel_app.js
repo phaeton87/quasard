@@ -2,7 +2,7 @@
    (планы, память, история, настройки, диагностика, о приложении). */
 const { createApp, reactive, ref, computed, watch, onMounted, onUnmounted, nextTick } = Vue;
 
-const PANEL_VERSION = "3.48.0";
+const PANEL_VERSION = "3.49.0";
 const FLASH_LEVELS = { none: "Выключены", low: "Низкий", high: "Высокий", max: "Максимальный" };
 
 function freshDrafts() {
@@ -33,6 +33,7 @@ const store = reactive({
   messages: [],
   askBusy: false,
   askElapsed: 0,
+  partialAnswer: null,
   chatDraft: "",
   chatFocusDraft: false,
   chatFailure: null,
@@ -65,15 +66,19 @@ function finishAsk(ask) {
   if (activeAsk !== ask) return;
   clearInterval(ask.clock);
   activeAsk = null;
+  store.partialAnswer = null;
   store.askBusy = false;
   store.askElapsed = 0;
 }
 function cancelAsk(silent = false) {
   const ask = activeAsk;
   if (!ask) return;
+  const partial = store.partialAnswer;
   finishAsk(ask);
   ask.ctrl.abort();
-  if (!silent) store.messages.push({
+  if (partial && !silent) {
+    store.messages.push({ ...partial, interrupted: "Генерация остановлена." });
+  } else if (!silent) store.messages.push({
     role: "notice", text: "Ожидание остановлено. Команда могла выполниться. Проверь результат перед повтором.",
   });
 }
@@ -123,7 +128,31 @@ function applyTheme(t) {
 LIGHT_MQ.addEventListener("change", () => { if (store.theme === "system") applyTheme("system"); });
 applyTheme(localStorage.getItem(THEME_KEY) || "light");
 
-async function api(path, body, timeoutMs = 30000, ctrl = new AbortController()) {
+async function readChatStream(response, onDelta) {
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  let buffer = "";
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      buffer += decoder.decode(value, { stream: !done });
+      const lines = buffer.split("\n");
+      buffer = lines.pop();
+      for (const line of lines) {
+        if (!line.trim()) continue;
+        const event = JSON.parse(line);
+        if (event.type === "done" && event.ok && typeof event.answer === "string") return event;
+        if (event.type !== "delta" || typeof event.text !== "string") throw new SyntaxError();
+        onDelta(event);
+      }
+      if (done) throw new SyntaxError(); // A truncated stream is never a completed reply.
+    }
+  } finally {
+    await reader.cancel().catch(() => {});
+  }
+}
+
+async function api(path, body, timeoutMs = 30000, ctrl = new AbortController(), onDelta = null) {
   const session = store.chatSession;
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
   let r, d;
@@ -135,7 +164,13 @@ async function api(path, body, timeoutMs = 30000, ctrl = new AbortController()) 
       credentials: "same-origin",
       signal: ctrl.signal,
     });
-    try { d = await r.json(); }
+    try {
+      if (r.ok && onDelta && r.headers.get("content-type")?.startsWith("application/x-ndjson")) {
+        d = await readChatStream(r, onDelta);
+      } else {
+        d = await r.json();
+      }
+    }
     catch (e) {
       if (e.name === "AbortError" || r.ok) throw e;
       d = {};
@@ -666,7 +701,7 @@ const chatView = {
       }
     });
     onUnmounted(() => observer?.disconnect());
-    watch(() => [store.messages.length, store.chatFailure, store.askBusy], () => followLog(),
+    watch(() => [store.messages.length, store.chatFailure, store.askBusy, store.partialAnswer?.text], () => followLog(),
       { flush: "pre" });
     function prefill(text) {
       if (!draft.value.trim()) draft.value = text;
@@ -696,15 +731,27 @@ const chatView = {
       }, 1000);
       followLog(true);
       try {
-        const payload = { text, say_out: ask.sayOut, reasoning_effort: ask.effort };
+        const stream = typeof ReadableStream !== "undefined" && typeof TextDecoder !== "undefined";
+        const payload = { text, say_out: ask.sayOut, reasoning_effort: ask.effort, stream };
         const thinking = ask.effort && ask.effort !== "none";
-        const r = await api("ask", payload, thinking ? 360000 : 120000, ask.ctrl);
+        const r = await api("ask", payload, thinking ? 360000 : 120000, ask.ctrl, (delta) => {
+          if (activeAsk !== ask || store.chatSession !== session) return;
+          if (!store.partialAnswer) {
+            store.partialAnswer = { role: "assistant", label: responder(delta), text: "" };
+          }
+          store.partialAnswer.text += delta.text;
+        });
         if (activeAsk !== ask || store.chatSession !== session) return;
         store.messages.push({ role: "assistant", label: responder(r), text: r.answer || "Ответ пуст." });
-        if (ask.sayOut && store.sayOut && !r.spoken) speak(r.answer);
+        if (ask.sayOut && store.sayOut && !r.spoken) speak(r.speech ?? r.answer);
       } catch (e) {
         if (activeAsk !== ask || store.chatSession !== session) return;
-        store.chatFailure = { text, uncertain: !e.status || e.status >= 500, reason: e.message };
+        if (store.partialAnswer) {
+          store.messages.push({ ...store.partialAnswer, interrupted: "Ответ прерван." });
+          store.chatFailure = { text, partial: true, reason: e.message };
+        } else {
+          store.chatFailure = { text, uncertain: !e.status || e.status >= 500, reason: e.message };
+        }
       } finally {
         finishAsk(ask);
       }
@@ -734,13 +781,19 @@ const chatView = {
         <div v-for="(m, i) in store.messages" :key="i" class="bubble" :class="m.role">
           <span v-if="m.role !== 'notice'" class="chat-speaker">{{ m.role === 'user' ? 'Ты' : m.label || 'Колонка' }}</span>
           <div class="bubble-text">{{ m.text }}</div>
+          <small v-if="m.interrupted" class="muted">{{ m.interrupted }}</small>
+        </div>
+        <div v-if="store.partialAnswer" class="bubble assistant generating" aria-live="off">
+          <span class="chat-speaker">{{ store.partialAnswer.label }}</span>
+          <div class="bubble-text">{{ store.partialAnswer.text }}</div>
         </div>
         <div v-if="store.chatFailure" class="chat-error">
-          <div><p class="err"><strong>{{ store.chatFailure.uncertain ? 'Ответ не получен' : 'Запрос не принят' }}</strong>: {{ store.chatFailure.text }}</p>
+          <div v-if="store.chatFailure.partial" class="err">{{ store.chatFailure.reason }}</div>
+          <div v-else><p class="err"><strong>{{ store.chatFailure.uncertain ? 'Ответ не получен' : 'Запрос не принят' }}</strong>: {{ store.chatFailure.text }}</p>
             <p class="muted">{{ store.chatFailure.uncertain ? 'Команда могла выполниться. Проверь результат перед повтором.' : store.chatFailure.reason }}</p></div>
           <button class="btn tiny" type="button" :disabled="!!store.savingEffort" @click="send(store.chatFailure)">Повторить</button>
         </div>
-        <div v-if="store.askBusy" class="bubble assistant muted" role="status">{{ effort && effort !== 'none' ? 'Жду ответа DeepSeek Flash…' : 'Жду ответа…' }} <span v-if="store.askElapsed" aria-hidden="true">{{ store.askElapsed }} с</span></div>
+        <div v-if="store.askBusy && !store.partialAnswer" class="bubble assistant muted" role="status">{{ effort && effort !== 'none' ? 'Жду ответа DeepSeek Flash…' : 'Жду ответа…' }} <span v-if="store.askElapsed" aria-hidden="true">{{ store.askElapsed }} с</span></div>
         <p v-if="!store.messages.length && !store.askBusy" class="hint">Начни с вопроса или возьми пример ниже.</p>
       </div>
       <div v-if="awayFromLatest" class="chat-jump-row">
@@ -754,7 +807,7 @@ const chatView = {
       </details>
       <form class="chat-input" @submit.prevent="send()">
         <input ref="input" v-model="draft" maxlength="1000" placeholder="Напиши…" aria-label="Вопрос или команда" autocomplete="off">
-        <button v-if="store.askBusy" class="btn" type="button" @click="cancelAsk()">Не ждать</button>
+        <button v-if="store.askBusy" class="btn" type="button" @click="cancelAsk()">{{ store.partialAnswer ? 'Остановить' : 'Не ждать' }}</button>
         <button v-else class="btn primary" type="submit" :disabled="!draft.trim() || !!store.savingEffort">Спросить</button>
       </form>
       <label class="check chat-voice"><input type="checkbox" v-model="store.sayOut" @change="saveSayOut"> Озвучивать ответы</label>

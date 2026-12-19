@@ -8,6 +8,7 @@ import json
 import logging
 import re
 import smtplib
+from contextlib import aclosing
 from datetime import datetime
 from email.message import EmailMessage
 import secrets
@@ -21,7 +22,7 @@ from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 
 from . import agenda, assistant_calendar, command_plan, intents, maintenance, phrases, voice_intent, webtools
-from .llm import FLASH_EFFORTS, FLASH_FIRST_PHRASE_S, PanelTurn, supports_flash_reasoning
+from .llm import FLASH_EFFORTS, FLASH_FIRST_PHRASE_S, PanelTurn, clean_for_speech, supports_flash_reasoning
 from .scenario_parse import parse as parse_scenario
 
 _URL_RE = re.compile(r"https?://\S+")
@@ -301,6 +302,43 @@ async def _waiting_json(produce, interval=15):
     finally:
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
+
+
+async def _chat_events(produce, interval=15):
+    """One HTTP response per question. A bounded queue lets slow browsers exert backpressure."""
+    queue = asyncio.Queue(maxsize=16)
+
+    async def run():
+        try:
+            result = await produce(queue.put)
+            await queue.put({"type": "done", **result})
+        except Exception:
+            log.exception("Не удалось завершить ответ веб-чата")
+            await queue.put({"type": "error"})
+
+    task = asyncio.create_task(run())
+    try:
+        while True:
+            try:
+                event = await asyncio.wait_for(queue.get(), interval)
+            except TimeoutError:
+                yield b"\n"  # keep the connection open during long reasoning
+                continue
+            yield (json.dumps(event, ensure_ascii=False) + "\n").encode()
+            if event["type"] != "delta":
+                break
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+def _responder(turn):
+    if not turn or not turn.source:
+        return {}
+    result = {"source": turn.source}
+    if turn.source == "DeepSeek Flash":
+        result["reasoning_effort"] = turn.effort
+    return result
 
 
 def router(assistant):
@@ -1093,6 +1131,13 @@ def router(assistant):
             else:
                 answer = "В этой просьбе есть управление устройствами. Скажи её колонке целиком. Ничего не меняю."
             return await finish_ask(request, data, device, text, answer, False)
+        if (data.get("stream") is True and phrases.normal(text) in (
+                "продолжи", "расскажи подробнее", "подробнее", "продолжи рассказ")
+                and not assistant.ringing.get(device) and not _ctx_now.get("pending")
+                and not _ctx_now.get("job_id") and not _ctx_now.get("schedule_focus")
+                and assistant.store.setting(device, "last_domain", "") == "conversation"):
+            return stream_response(request, data, device, text, effort,
+                                   "Продолжи предыдущий ответ, добавь подробности и примеры без повторения уже сказанного.")
         if not dictating:
             text = timer_request(text) or text
         routed = intents.route(text, assistant.tz)
@@ -1164,6 +1209,9 @@ def router(assistant):
                 else:
                     answer = "Хорошо, молчу."
         else:
+            if data.get("stream") is True:
+                return stream_response(request, data, device, text, effort)
+
             async def respond():
                 return await chat_reply(request, data, device, text, effort)
 
@@ -1173,15 +1221,29 @@ def router(assistant):
             return await respond()
         return await finish_ask(request, data, device, text, answer, False)
 
-    async def chat_reply(request, data, device, text, effort):
-        turn = PanelTurn(effort) if effort is not None else None
+    def stream_response(request, data, device, text, effort, prompt=None):
+        async def respond(emit):
+            return await chat_reply(request, data, device, text, effort, emit=emit, prompt=prompt)
+
+        return StreamingResponse(_chat_events(respond), media_type="application/x-ndjson",
+                                 headers={"X-Accel-Buffering": "no", "Cache-Control": "no-store, no-transform"})
+
+    async def chat_reply(request, data, device, text, effort, *, emit=None, prompt=None):
+        turn = PanelTurn(effort or "none", incremental=bool(emit)) if effort is not None or emit else None
         options = {"panel": turn} if turn else {}
+        collected = []
         limit = FLASH_FIRST_PHRASE_S + 40 if effort and effort != "none" else None
         degraded = False
         try:
             async with asyncio.timeout(limit):
-                collected = [part async for part in assistant.svc.dialog.stream(device, text, **options)]
-            answer = " ".join(collected).strip()
+                async with aclosing(assistant.svc.dialog.stream(device, prompt or text, **options)) as response:
+                    async for part in response:
+                        if emit and part:
+                            meta = _responder(turn) if not collected else {}
+                            await emit({"type": "delta", "text": part, **meta})
+                        if part:
+                            collected.append(part)
+            answer = ("" if emit else " ").join(collected).strip()
             if answer:
                 assistant.store.set_setting(device, "last_domain", "conversation")
         except (TimeoutError, httpx.HTTPError) as exc:
@@ -1192,14 +1254,15 @@ def router(assistant):
             log.exception("Диалог панели не ответил")
             answer = "Модель сейчас молчит. Скажи ещё раз через минуту — я рядом."
             degraded = True
-        result = await finish_ask(request, data, device, text, answer, degraded)
-        if turn and turn.source and not degraded:
-            result["source"] = turn.source
-            if turn.source == "DeepSeek Flash":
-                result["reasoning_effort"] = turn.effort
+        if emit and degraded and collected:
+            # Never save or announce a partial answer as complete.
+            return {"ok": False, "incomplete": True}
+        result = await finish_ask(request, data, device, text, answer, degraded, formatted=bool(emit))
+        if not degraded:
+            result.update(_responder(turn))
         return result
 
-    async def finish_ask(request, data, device, text, answer, degraded):
+    async def finish_ask(request, data, device, text, answer, degraded, *, formatted=False):
         if not answer:
             answer = "Сейчас не получилось ответить."
         if not degraded:
@@ -1207,10 +1270,15 @@ def router(assistant):
         # A cancelled browser request cannot undo actions already executed.
         # Avoid starting a new announcement once the client is gone.
         spoken = False
+        result = {"ok": True, "answer": answer}
         if data.get("say_out") and not degraded and not await request.is_disconnected():
+            speech = clean_for_speech(answer) if formatted else answer
             if _station_status(assistant, device) == "online":
-                spoken = assistant.speak_on_station(answer)
-        return {"ok": True, "answer": answer, "spoken": spoken}
+                spoken = assistant.speak_on_station(speech)
+            if formatted and not spoken:
+                result["speech"] = speech
+        result["spoken"] = spoken
+        return result
 
     @api.post("/logout")
     async def logout(request: Request, response: Response):

@@ -80,6 +80,99 @@ class PanelChatSession(unittest.TestCase):
         self.tab("Обновить сводку")
         week.wait_for(state="detached")
 
+    def staged_stream(self):
+        self.tab("Чат")
+        self.page.evaluate("""() => {
+            const original = window.fetch;
+            window.fetch = (url, options) => {
+                if (!url.endsWith('/ask')) return original(url, options);
+                window.fetch = original;
+                window.webSignal = options.signal;
+                window.webRequest = JSON.parse(options.body);
+                return Promise.resolve(new Response(new ReadableStream({
+                    start(controller) {
+                        const line = data => new TextEncoder().encode(JSON.stringify(data) + String.fromCharCode(10));
+                        window.emit = data => controller.enqueue(line(data));
+                        window.first = () => {
+                            const bytes = line({type:'delta', source:'DeepSeek Flash', reasoning_effort:'high', text:'Пр'});
+                            const pos = bytes.indexOf(208) + 1;
+                            controller.enqueue(bytes.slice(0, pos));
+                            window.finishFirst = () => controller.enqueue(bytes.slice(pos));
+                        };
+                        window.closeStream = () => controller.close();
+                    }
+                }), {headers: {'Content-Type':'application/x-ndjson; charset=utf-8'}}));
+            };
+        }""")
+        box = self.page.get_by_label("Вопрос или команда")
+        box.fill("первый вопрос")
+        box.press("Enter")
+        self.page.wait_for_function("window.webSignal !== undefined")
+        self.assertTrue(self.page.evaluate("window.webRequest.stream"))
+
+    def test_web_stream_utf8_navigation_follow_and_complete_once(self):
+        self.staged_stream()
+        page = self.page
+        page.evaluate("first()")
+        self.assertEqual(page.locator(".generating").count(), 0)
+        page.evaluate("finishFirst()")
+        page.get_by_text("Пр", exact=True).wait_for()
+        self.tab("Дом")
+        self.tab("Чат")
+        self.assertEqual(page.locator(".generating .bubble-text").text_content(), "Пр")
+        page.evaluate("""() => {
+            emit({type:'delta', text:'ивет!'});
+            emit({type:'delta', text:' <b>Пример</b>'});
+        }""")
+        page.get_by_text("Привет! <b>Пример</b>", exact=True).wait_for()
+        self.assertEqual(page.locator(".generating b").count(), 0)
+        extra = "\nДлинная строка" * 48
+        page.evaluate("text => emit({type:'delta', text})", extra)
+        page.wait_for_function("""() => {
+            const log = document.querySelector('.chat-log');
+            return log.scrollTop > 0 && log.scrollHeight - log.clientHeight - log.scrollTop < 3;
+        }""")
+        page.locator(".chat-log").evaluate("el => el.scrollTop = 0")
+        page.locator(".chat-jump").wait_for()
+        page.evaluate("() => emit({type:'delta', text:' конец'})")
+        page.wait_for_function("document.querySelector('.generating').innerText.includes('конец')")
+        self.assertEqual(page.locator(".chat-log").evaluate("el => el.scrollTop"), 0)
+        text = "Привет! <b>Пример</b>" + extra + " конец"
+        page.evaluate("""answer => emit({type:'done', ok:true, source:'DeepSeek Flash',
+            reasoning_effort:'high', answer, spoken:false})""", text)
+        page.locator(".generating").wait_for(state="detached")
+        self.assertEqual(page.locator(".assistant .bubble-text").all_text_contents(), [text])
+        self.assertEqual(page.locator(".assistant .chat-speaker").text_content(), "DeepSeek Flash · высокий уровень")
+        self.assertTrue(page.evaluate("document.documentElement.scrollWidth <= innerWidth"))
+
+    def test_web_stream_stop_keeps_partial_and_ignores_late_data(self):
+        self.staged_stream()
+        page = self.page
+        page.evaluate("() => emit({type:'delta', text:'Прочитанная часть'})")
+        self.tab("Остановить")
+        self.assertTrue(page.evaluate("webSignal.aborted"))
+        page.get_by_text("Генерация остановлена.").wait_for()
+        page.evaluate("""() => {
+            emit({type:'delta',text:' не показывать'});
+            emit({type:'done',ok:true,answer:'не показывать'});
+        }""")
+        box = page.get_by_label("Вопрос или команда")
+        box.fill("другой вопрос")
+        box.press("Enter")
+        page.get_by_text("Свежий ответ", exact=True).wait_for()
+        self.assertEqual(page.locator(".assistant .bubble-text").all_text_contents(), ["Прочитанная часть", "Свежий ответ"])
+
+    def test_web_stream_missing_final_event_is_not_success(self):
+        self.staged_stream()
+        page = self.page
+        page.evaluate("() => {emit({type:'delta',text:'Начало'});closeStream();}")
+        page.get_by_text("Ответ прерван.").wait_for()
+        self.assertEqual(page.locator(".assistant .bubble-text").all_text_contents(), ["Начало"])
+        self.assertEqual(page.locator(".generating").count(), 0)
+        self.tab("Повторить")
+        page.get_by_text("Свежий ответ", exact=True).wait_for()
+        self.assertEqual(self.requests, ["первый вопрос"])
+
     def test_flash_selection_reload_and_save_failure(self):
         page = self.page
         pref = {"chat_reasoning": "none"}

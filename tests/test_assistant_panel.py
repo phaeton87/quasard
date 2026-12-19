@@ -371,6 +371,103 @@ class PanelTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(response.json()["spoken"], text)
         dialog.assert_not_called()
 
+    async def test_web_chat_stream_reaches_http_before_model_finishes(self):
+        import asyncio
+        import json
+        from alice_server.llm import DEEPSEEK_FLASH, OPENCODE_BASE
+
+        await self.pair()
+        self.a.svc.cfg.llm.base_url, self.a.svc.cfg.llm.model = OPENCODE_BASE, DEEPSEEK_FLASH
+        first, proceed = asyncio.Event(), asyncio.Event()
+        prompts = []
+
+        async def stream(key, text, *, panel):
+            prompts.append(text)
+            self.assertTrue(panel.incremental)
+            self.assertEqual(panel.effort, "high")
+            panel.source = "DeepSeek Flash"
+            yield "Нач"
+            await proceed.wait()
+            yield "ало"
+            yield " ответа."
+
+        self.a.svc.dialog = SimpleNamespace(stream=stream)
+
+        async def observe(scope, receive, send):
+            async def capture(message):
+                if message["type"] == "http.response.body" and message.get("body", b"").strip():
+                    if json.loads(message["body"]).get("text") == "Нач":
+                        first.set()
+                await send(message)
+            await self.app(scope, receive, capture)
+
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=observe), cookies=self.client.cookies,
+                                     base_url="http://assistant.local") as client:
+            request = {"text": "Что такое дифракция", "stream": True, "reasoning_effort": "high"}
+            with patch.object(self.a, "speak_on_station") as speak:
+                pending = asyncio.create_task(client.post("/assistant/ask", json=request))
+                try:
+                    await asyncio.wait_for(first.wait(), 3)
+                    self.assertFalse(pending.done())
+                    self.assertFalse(self.a.store.history(self.device()))
+                    speak.assert_not_called()
+                finally:
+                    proceed.set()
+                    result = await pending
+                speak.assert_not_called()
+            self.assertEqual(result.headers["content-type"], "application/x-ndjson")
+            self.assertEqual(result.headers["x-accel-buffering"], "no")
+            events = [json.loads(line) for line in result.text.splitlines()]
+            self.assertEqual([e["type"] for e in events], ["delta", "delta", "delta", "done"])
+            self.assertEqual(events[0]["reasoning_effort"], "high")
+            self.assertEqual(events[-1]["source"], "DeepSeek Flash")
+            self.assertEqual(events[-1]["answer"], "Начало ответа.")
+            self.assertEqual(self.a.store.history(self.device())[-1]["content"], "Начало ответа.")
+            self.assertEqual(len(self.a.store.history(self.device())), 2)
+            more = await client.post("/assistant/ask", json={**request, "text": "Подробнее"})
+            self.assertEqual(json.loads(more.text.splitlines()[0])["text"], "Нач")
+            self.assertIn("Продолжи предыдущий ответ", prompts[-1])
+            local = await client.post("/assistant/ask", json={**request, "text": "Скажи время и дату"})
+            self.assertIn("Сейчас", local.json()["answer"])
+            self.assertEqual(len(prompts), 2)
+
+    async def test_web_chat_failed_stream_never_records_or_announces_fragment(self):
+        import json
+
+        await self.pair()
+
+        async def stream(key, text, *, panel):
+            yield "Начало"
+            raise httpx.ReadError("no more data")
+
+        self.a.svc.dialog = SimpleNamespace(stream=stream)
+        with patch.object(self.a, "speak_on_station") as speak, patch.object(assistant_panel, "_station_status", return_value="online"):
+            result = await self.client.post("/assistant/ask", json={"text": "Что такое дифракция", "stream": True, "say_out": True})
+            speak.assert_not_called()
+        events = [json.loads(line) for line in result.text.splitlines()]
+        self.assertEqual(events[0]["text"], "Начало")
+        self.assertTrue(events[-1]["incomplete"])
+        self.assertFalse(events[-1]["ok"])
+        self.assertFalse(self.a.store.history(self.device()))
+
+    async def test_web_chat_close_cancels_model_during_pause(self):
+        import asyncio
+
+        stopped = asyncio.Event()
+
+        async def produce(emit):
+            try:
+                await emit({"type": "delta", "text": "Начало"})
+                await asyncio.Event().wait()
+            finally:
+                stopped.set()
+
+        stream = assistant_panel._chat_events(produce, interval=.01)
+        self.assertIn(b"delta", await anext(stream))
+        self.assertEqual(await anext(stream), b"\n")
+        await stream.aclose()
+        self.assertTrue(stopped.is_set())
+
     async def test_flash_wait_is_json_and_abort_closes_upstream(self):
         import asyncio
         import json

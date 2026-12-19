@@ -66,6 +66,46 @@ class FlashTests(unittest.IsolatedAsyncioTestCase):
         self.assertGreaterEqual(stats["ms"], 0)
         self.assertNotIn("Италии", str(stats))
 
+    async def test_web_tokens_private_tags_and_voice_boundaries(self):
+        tokens = ["<th", "ink>не показывать</thi", "nk>Пр", "ив", "ет", " ", "из <th",
+                  "ink>секрет</think>Москвы", "!\n", "Х = 2 < 3"]
+
+        def answer(request):
+            data = "".join("data: " + json.dumps({"model": DEEPSEEK_FLASH, "choices": [{"delta": {
+                "content": piece, "reasoning_content": "скрыто"}}]}) + "\n\n" for piece in tokens)
+            return httpx.Response(200, text=data + "data: [DONE]\n\n")
+
+        self.primary = answer
+        turn = PanelTurn("high", incremental=True)
+        parts = [part async for part in self.dialog.stream("acc:tester", "Вопрос", panel=turn)]
+        self.assertEqual(parts[:3], ["Пр", "ив", "ет"])
+        self.assertEqual("".join(parts), "Привет из Москвы!\nХ = 2 < 3")
+        self.assertEqual(self.dialog._history["acc:tester"][-1]["content"], "".join(parts))
+        self.assertEqual(turn.source, "DeepSeek Flash")
+        tokens[:] = ["Пр", "ив", "ет, ", "это проверка", "."]
+        voice = [part async for part in self.dialog.stream("station", "Вопрос")]
+        self.assertEqual(voice, ["Привет, это проверка."])
+        self.assertEqual(json.loads(self.requests[-1].content)["thinking"], {"type": "disabled"})
+
+    async def test_web_stream_requires_provider_completion(self):
+        data = {"model": DEEPSEEK_FLASH, "choices": [{"delta": {"content": "Начало"}}]}
+        self.primary = lambda _: httpx.Response(200, text="data: " + json.dumps(data) + "\n\n")
+        turn = PanelTurn(incremental=True)
+        stream = self.dialog.stream("acc:test", "Вопрос", panel=turn)
+        self.assertEqual(await anext(stream), "Начало")
+        with self.assertRaisesRegex(RuntimeError, "оборвался"):
+            await anext(stream)
+        self.assertFalse(self.dialog._history["acc:test"])
+        self.assertEqual(len(self.requests), 1)
+
+    async def test_web_fallback_only_streams_the_winner(self):
+        self.primary = lambda request: httpx.Response(503)
+        turn = PanelTurn(incremental=True)
+        self.assertEqual([p async for p in self.dialog.stream("acc:test", "Вопрос", panel=turn)],
+                         ["Ответ резерва."])
+        self.assertEqual(turn.source, "Qwen4")
+        self.assertEqual(self.dialog._primary_retry_at, 0)
+
     async def test_selected_effort_waits_for_final_content_without_local_race(self):
         self.cfg.local_race_ms = 1
         self.cfg.first_token_timeout = 0.001

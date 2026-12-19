@@ -484,6 +484,12 @@ html:has(.guard-overlay[open]){overflow:hidden}
 .btn.chat-jump{min-height:44px;max-width:100%;margin:0;padding:7px 11px}
 .chat-speaker{display:block;font-weight:700;font-size:.72rem;margin-bottom:3px}
 .chat .bubble-text{white-space:pre-wrap}
+.chat .generating .bubble-text::after{content:"";display:inline-block;width:.45em;height:.45em;
+  border-radius:50%;margin-inline-start:.25em;vertical-align:.08em;background:var(--hot)}
+@media(prefers-reduced-motion:no-preference){
+  .chat .generating .bubble-text::after{animation:reply-pulse 1.2s ease-in-out infinite alternate}
+  @keyframes reply-pulse{to{opacity:.28}}
+}
 .chat .chat-error{padding:10px;border:1px solid var(--border);border-radius:11px;align-items:start}
 .chat .chat-error .btn,.chat-prompts .btn{min-height:44px}
 .chat .chat-error p{margin:0 0 3px}
@@ -783,6 +789,6 @@ h2 .icon{color:var(--ink);width:1em;height:1em;vertical-align:-.1em;margin-right
 <body>
 <div id="app"></div>
 <script src="/assistant/static/vue.global.prod.js?v=3.15.0"></script>
-<script src="/assistant/static/panel_app.js?v=3.48.0"></script>
+<script src="/assistant/static/panel_app.js?v=3.49.0"></script>
 </body>
 </html>

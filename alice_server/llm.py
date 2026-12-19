@@ -44,7 +44,7 @@ class PanelTurn:
     """Per-request preference and actual responder. Never read shared diagnostics for a chat reply."""
     effort: str = "none"
     source: str = ""
-
+    incremental: bool = False
 
 
 _MD_RE = re.compile(r"[*_#`>|]+")
@@ -300,7 +300,8 @@ class Dialog:
         self._last[key] = time.time()
 
     async def _tokens(self, messages: list[dict], fallback: bool = False, max_tokens: int | None = None, json_mode: bool = False,
-                      *, session_id: str | None = None, effort: str = "none") -> AsyncIterator[str]:
+                      *, session_id: str | None = None, effort: str = "none",
+                      require_end: bool = False) -> AsyncIterator[str]:
         body: dict = {
             "model": self.cfg.model,
             "messages": messages,
@@ -347,21 +348,59 @@ class Dialog:
                 return
             if r.status_code != 200:
                 raise RuntimeError(f"LLM HTTP {r.status_code}")
+            finished = False
             async for line in r.aiter_lines():
                 if not line.startswith("data:"):
                     continue
                 data = line[5:].strip()
                 if data == "[DONE]":
+                    finished = True
                     break
                 try:
                     event = json.loads(data)
                     if go and (event.get("error") or event.get("model") != self.cfg.model):
                         raise RuntimeError("OpenCode Go не подтвердил запрошенную модель")
-                    delta = event["choices"][0].get("delta") or {}
+                    choice = event["choices"][0]
+                    if require_end and choice.get("finish_reason"):
+                        if choice["finish_reason"] != "stop":
+                            raise RuntimeError("Ответ модели прерван")
+                        finished = True
+                    delta = choice.get("delta") or {}
                 except (ValueError, KeyError, IndexError):
                     continue
                 if delta.get("content"):  # reasoning_content и т.п. пропускаем
                     yield delta["content"]
+            if require_end and not finished:
+                raise RuntimeError("Поток модели оборвался")
+
+    async def _web_chunks(self, messages, fallback, session_id, *, effort):
+        """Emit only visible text. A <think> tag may cross multiple provider events."""
+        opts = {} if fallback else {"session_id": session_id, "effort": effort}
+        hidden = visible = False
+        tail = ""
+        async with aclosing(self._tokens(messages, fallback=fallback, require_end=True, **opts)) as tokens:
+            async for token in tokens:
+                tail += token
+                while tail:
+                    marker = "</think>" if hidden else "<think>"
+                    index = tail.find(marker)
+                    if index >= 0:
+                        chunk, tail = tail[:index], tail[index + len(marker):]
+                        was_hidden, hidden = hidden, not hidden
+                    else:
+                        # Keep only a possible tag prefix, never the reasoning itself.
+                        keep = next((n for n in range(len(marker) - 1, 0, -1) if tail.endswith(marker[:n])), 0)
+                        chunk, tail = (tail[:-keep], tail[-keep:]) if keep else (tail, "")
+                        was_hidden = hidden
+                    if not was_hidden and chunk and (visible or chunk.strip()):
+                        yield chunk if visible else chunk.lstrip()
+                        visible = True
+                    if index < 0:
+                        break
+        if hidden:
+            raise RuntimeError("Незавершённый служебный блок модели")
+        if tail:
+            yield tail
 
     async def _phrases(self, messages, fallback, session_id=None, *, effort="none") -> AsyncIterator[str]:
         quick = self._local_cache() and (fallback or self.cfg.local_race_ms > 0)
@@ -394,7 +433,7 @@ class Dialog:
             if phrase := clean_for_speech(part):
                 yield phrase
 
-    async def _reply(self, messages, session_id=None, *, effort="none"):
+    async def _reply(self, messages, session_id=None, *, effort="none", incremental=False):
         """Выбираем первую готовую фразу. После неё отдаём только её поток."""
         cfg = self.cfg
         reserve = bool(cfg.fallback_base_url)
@@ -409,7 +448,8 @@ class Dialog:
         started = {}
 
         async def first(source):
-            it = self._phrases(messages(source), source, session_id, effort=effort)
+            generate = self._web_chunks if incremental else self._phrases
+            it = generate(messages(source), source, session_id, effort=effort)
             streams[source] = it
             timeout = cfg.fallback_first_token_timeout if source else cfg.first_token_timeout
             if thinking and not source:
@@ -444,8 +484,8 @@ class Dialog:
                     phrase = pending.pop(source).result()
                 except Exception as exc:
                     if not source and reserve:
-                        if thinking:
-                            log.warning("DeepSeek Flash не ответил (%s), резерв для этого вопроса", type(exc).__name__)
+                        if thinking or incremental:
+                            log.warning("Модель чата не ответила (%s), резерв для этого вопроса", type(exc).__name__)
                         else:
                             log.warning("Основная LLM недоступна (%s), резервная на %g секунд",
                                         type(exc).__name__, cfg.fallback_window_s)
@@ -509,7 +549,8 @@ class Dialog:
         def messages(fallback):
             return self._messages(key, text, extra, memory, speaker, cached=fallback and self._local_cache())
 
-        async with aclosing(self._reply(messages, self._go_session(key), effort=effort)) as reply:
+        incremental = bool(panel and panel.incremental)
+        async with aclosing(self._reply(messages, self._go_session(key), effort=effort, incremental=incremental)) as reply:
             async for fallback, phrase in reply:
                 if not full:
                     now = time.monotonic()
@@ -525,7 +566,7 @@ class Dialog:
                              now - t0, started - t0, now - started, fallback)
                 full.append(phrase)
                 yield phrase
-        answer = " ".join(full)
+        answer = "".join(full).strip() if incremental else " ".join(full)
         log.info("LLM %.2fs: ответ готов (%d символов)", time.monotonic() - t0, len(answer))
         if answer:
             self._remember(key, text, answer)
