@@ -24,6 +24,7 @@ _GENITIVE = {"молока": "молоко", "хлеба": "хлеб", "бато
 _FORBIDDEN = re.compile(
     r"\b(?:или|либо|если|ли|может|не|нет|ой|хотя|лучше|передумал[аи]?|отмена|отбой|а|но|тогда|потом|затем|"
     r"убери|вычеркни|добавь|запиши|удали|замени|исправь|напомни|запомни|поставь|включи|выключи|"
+    r"почисти|помой|вымой|пропылесось|прибавь|убавь|отправь|приглуши|перемотай|отмотай|"
     r"очисти|запусти|останови|купил[аи]?|купить|скажи|покажи|прочитай|отмени|сделай|засеки|"
     r"давай|сейчас|завтра|через|пожалуйста|надо|нужно|когда|сколько|что|еще)\b|[?«»;]|\.{2}|…")
 # A bare "и ещё ..." can just as easily continue a different conversation. Only
@@ -145,6 +146,12 @@ def _addition(body):
     if m := re.fullmatch(r"(.+?)[ ,]+(?:а[ ,]+)?(?:ой[ ,]+)?(?:нет|хотя)[ ,]+лучше[ ,]+(.+)", body):
         return _parts(m[2]) if len(_parts(m[1])) == 1 else []
     return _parts(body)
+
+
+def batch_addition(text):
+    """Recognize only a complete addition. Never let a list item become another action."""
+    req = _parse(text, False)
+    return bool(req and req.action == "add" and not _OTHER_TOPIC.search(req.item) and _parts(req.item))
 
 
 def _signature(rows):

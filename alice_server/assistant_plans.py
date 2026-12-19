@@ -24,7 +24,7 @@ if TYPE_CHECKING:
 
 from .assistant_time import interval_from, normal, when
 from .emby_commands import Command
-from .vacuum import ROOM_ALIASES, VacuumCommand
+from .vacuum import ROOM_ALIASES, WORKING_STATES, VacuumCommand
 
 log = logging.getLogger("plans")
 
@@ -366,6 +366,10 @@ class PlanEngine:
             running = dict(step, status="running", started=now, attempts=attempts)
             self.a.background_task(("plan-step", step["id"]), self._execute_step(plan, running, now))
 
+    def _route_cancelled(self, plan):
+        return (plan.get("source") == "voice_rooms" and
+                (self.store.plan(plan["id"], plan["device"]) or {}).get("status") == "cancelled")
+
     async def _execute_step(self, plan: dict, step: dict, now: float) -> None:
         # Статус running уже зафиксирован планировщиком ДО отправки команды:
         # после аварии шаг не повторяется вслепую.
@@ -373,8 +377,15 @@ class PlanEngine:
         kind, params = step["kind"], json.loads(step["params"])
         try:
             if kind == "vacuum":
+                if self._route_cancelled(plan):
+                    return
                 speech = await self.svc.vacuum.execute(VacuumCommand(params.get("room"), params.get("mode", "vacuum"), "clean"))
-                if params.get("wait") or step["wait_after"]:
+                if self._route_cancelled(plan):
+                    return
+                if not getattr(self.svc.vacuum, "last_ok", True):
+                    self.store.update_step(step["id"], status="failed", finished=now, result=speech)
+                    self._report_problem(device, plan, step, speech)
+                elif params.get("wait") or step["wait_after"]:
                     self.store.update_step(step["id"], status="waiting", result=speech)
                     self._poll[step["id"]] = {"seen": False, "since": now, "last": 0.0}
                 else:
@@ -410,10 +421,12 @@ class PlanEngine:
                     self.store.update_step(step["id"], status="done", finished=now, result=f"state {state}")
                 else:
                     self.store.update_step(step["id"], status="waiting", result=f"state {state}")
-                    self._poll[step["id"]] = {"seen": state == "cleaning", "since": now, "last": 0.0, "wait_only": True}
+                    self._poll[step["id"]] = {"seen": state in WORKING_STATES, "since": now, "last": 0.0, "wait_only": True}
             else:
                 self.store.update_step(step["id"], status="failed", finished=now, result="неизвестный шаг")
         except Exception:
+            if self._route_cancelled(plan):
+                return
             log.exception("Шаг %s задания %s не выполнен", step["id"], plan["id"])
             self.store.update_step(step["id"], status="failed", finished=now, result="ошибка выполнения")
             self._report_problem(device, plan, step, "Не получилось выполнить шаг. Проверь устройство.")
@@ -432,7 +445,7 @@ class PlanEngine:
 
     @staticmethod
     def _docked(state: str) -> bool:
-        return any(x in state for x in ("charg", "dock", "заряжается"))
+        return state in ("charging", "charging_complete", "docked", "заряжается")
 
     async def _poll_step(self, plan: dict, step: dict, now: float) -> None:
         meta = self._poll.get(step["id"], {"seen": False, "since": now, "last": 0.0})
@@ -441,15 +454,18 @@ class PlanEngine:
         meta["last"] = now
         self._poll[step["id"]] = meta
         state = await self._vacuum_state()
+        if self._route_cancelled(plan):
+            self._poll.pop(step["id"], None)
+            return
         waited = now - meta.get("since", now)
-        if state == "cleaning":
+        if state in WORKING_STATES:
             meta["seen"] = True
             return
-        if state in ("unavailable", "offline", ""):
+        if state in ("unavailable", "offline", "device_offline", "unknown", ""):
             if waited > 600:
                 self._fail_wait(plan, step, now, "Пылесос не отвечает уже десять минут. Проверь устройство.")
             return
-        if state == "error":
+        if state in ("error", "charging_problem", "charger_disconnected"):
             self._fail_wait(plan, step, now, "Пылесос сообщил об ошибке. Проверь приложение Roborock.")
             return
         if meta.get("wait_only"):
@@ -473,6 +489,21 @@ class PlanEngine:
         self._report_problem(plan["device"], plan, step, message)
 
     # ------------------------------------------------------------ управление речью
+
+    def room_queues(self, device):
+        return [p for p in self.store.plans(device, statuses=("planned", "running"))
+                if p["source"] == "voice_rooms" and p["device"] == device and p["due"] <= time.time()]
+
+    def cancel_room_queues(self, device):
+        """Stop the remaining route before awaiting the robot. Keep unrelated plans intact."""
+        queues = self.room_queues(device)
+        for plan in queues:
+            self.store.update_plan(plan["id"], device, status="cancelled")
+            for step in self.store.steps(plan["id"]):
+                if step["status"] in ("pending", "running", "waiting"):
+                    self.store.update_step(step["id"], status="cancelled")
+                    self._poll.pop(step["id"], None)
+        return bool(queues)
 
     def active_plans(self, device: str) -> list[dict]:
         return self.store.plans(device, statuses=("planned", "running", "failed"))
@@ -589,19 +620,21 @@ def _find_plan(assistant, device, t, ctx):
     return None, None
 
 
-def create_plan(assistant, device, parsed) -> "Reply":
+def create_plan(assistant, device, parsed, *, source="voice") -> "Reply":
     from .assistant import Reply
     from .assistant_time import say_due
     store = assistant.store
     now = time.time()
     due = parsed.get("due") or now
     label = parsed["label"]
-    plan_id = store.add_plan(device, label, due)
+    plan_id = store.add_plan(device, label, due, source=source)
     prev = None
+    # Moving to the next room must not replace the previous cleaning job.
+    queue_rooms = sum(s["kind"] == "vacuum" for s in parsed["steps"]) > 1
     for i, step in enumerate(parsed["steps"]):
         deps = [] if step.get("parallel") or prev is None else [prev]
-        prev = store.add_step(plan_id, i, step["kind"], step.get("params"),
-                              wait_after=bool(step.get("wait")), deps=deps)
+        wait = bool(step.get("wait")) or (queue_rooms and step["kind"] == "vacuum")
+        prev = store.add_step(plan_id, i, step["kind"], step.get("params"), wait_after=wait, deps=deps)
     store.set_context(device, plan_id=plan_id)
     start = "начинаю сейчас" if due <= now + 5 else "начнём " + say_due(due, assistant.tz)
     steps_desc = "; ".join(assistant.plans.describe_step({"kind": s["kind"], "params": s.get("params"), "status": "pending"})
@@ -734,6 +767,12 @@ async def handle_voice(assistant, device: str, t: str, original: str, ctx: dict)
     gate_words = _COMPOUND_GATE.search(t)
     gate = bool(gate_words) or len(_ACTION_WORD.findall(t)) >= 2 or re.search(r"\bи\s+(?:лоток|пылесос\w*)", t)
     if not gate:
+        return None
+    # The legacy extractor searches for verbs anywhere in a sentence. Never
+    # pass a quoted, hypothetical or cancelled request to it or to the model.
+    if (re.search(r'[?«»"“”„…]|\.{2,}', original)
+            or re.search(r"\b(?:не|нет|отбой|отмена|передумала?|если|либо|или|ли|почему|объясни|"
+                         r"представь|допустим|отмени|нельзя)\b", t)):
         return None
     parsed = parse_plan(original, now=time.time(), tz=assistant.tz)
     if parsed is None and gate_words:

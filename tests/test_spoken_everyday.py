@@ -53,9 +53,12 @@ class ConversationalRequests(unittest.IsolatedAsyncioTestCase):
             else:
                 self.assertEqual(fx.played, ["fast2001"])
                 self.assertEqual(len(fx.f.control_writes()), 1)
-            if expected.startswith("music:"):
+            music, separator, task = expected.partition("+")
+            if separator:
+                self.assertTrue(music.startswith("music:") and task.startswith("timer:"))
+            if music.startswith("music:"):
                 session._music_command.assert_awaited_once()
-                self.assertEqual(session._music_command.await_args.args[1:], (expected.split(":")[1], ""))
+                self.assertEqual(session._music_command.await_args.args[1:], (music.split(":")[1], ""))
             else:
                 session._music_command.assert_not_awaited()
             if expected != "none":
@@ -70,7 +73,7 @@ class ConversationalRequests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual([r["title"] for r in store.items("speaker", kind)], values)
             self.assertFalse(store.memories("speaker"))
             jobs = store.jobs("speaker")
-            kind, _, value = expected.partition(":")
+            kind, _, value = (task if separator else expected).partition(":")
             if kind not in ("timer", "reminder", "alarm"):
                 self.assertFalse(jobs)
                 return

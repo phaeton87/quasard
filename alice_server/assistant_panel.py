@@ -1035,9 +1035,25 @@ def router(assistant):
         if not text:
             raise HTTPException(422, "Нужен вопрос до 1000 символов")
         # Resolve spoken timer lengths before a generic «поставь ...» music search.
+        from . import command_chain
         from .spoken_time import timer_request
         _ctx_now = assistant.store.context(device)
         dictating = _ctx_now.get("dialog") == device and _ctx_now.get("pending") in ("note_text", "schedule_label")
+        batch = None if assistant.ringing.get(device) else command_chain.parse(text, assistant.tz)
+        if batch and dictating:
+            reply = assistant.dictated_chain(device, text, _ctx_now, device)
+            return await finish_ask(request, data, device, text, reply.text, False)
+        if batch and not _ctx_now.get("pending"):
+            if batch.error:
+                answer = batch.error
+            elif batch.local:
+                started = time.time()
+                parts = [await command_chain.local_step(assistant, device, device, None, step, started)
+                         for step in batch.steps]
+                answer = " ".join(parts)
+            else:
+                answer = "В этой просьбе есть управление устройствами. Скажи её колонке целиком. Ничего не меняю."
+            return await finish_ask(request, data, device, text, answer, False)
         if not dictating:
             text = timer_request(text) or text
         routed = intents.route(text, assistant.tz)
@@ -1124,6 +1140,9 @@ def router(assistant):
                 log.exception("Диалог панели не ответил")
                 answer = "Модель сейчас молчит. Скажи ещё раз через минуту — я рядом."
                 degraded = True
+        return await finish_ask(request, data, device, text, answer, degraded)
+
+    async def finish_ask(request, data, device, text, answer, degraded):
         if not answer:
             answer = "Сейчас не получилось ответить."
         if not degraded:

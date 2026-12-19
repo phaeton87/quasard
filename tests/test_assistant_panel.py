@@ -268,6 +268,21 @@ class PanelTests(unittest.IsolatedAsyncioTestCase):
         data = (await self.client.get("/assistant/data")).json()
         self.assertEqual(data["history"], [])
 
+    async def test_chain_panel_runs_only_fully_local_batches(self):
+        await self.pair()
+        self.a.svc.cfg.memory.enabled = False
+        request = "Поставь таймер на 10 минут и сделай телевизор потише"
+        r = await self.client.post("/assistant/ask", json={"text": request})
+        self.assertIn("Скажи", r.json()["answer"])
+        self.assertFalse(self.a.store.jobs(self.device()))
+        r = await self.client.post("/assistant/ask", json={"text": "Поставь два таймера на 5 и 10 минут"})
+        self.assertEqual(r.json()["answer"].count("Таймер"), 2)
+        self.assertEqual(len(self.a.store.jobs(self.device())), 2)
+        self.assertFalse(r.json()["spoken"])
+        r = await self.client.post("/assistant/ask", json={"text": "Скажи время и дату"})
+        self.assertIn("Сейчас", r.json()["answer"])
+        self.assertIn("Сегодня", r.json()["answer"])
+
     async def test_spoken_length_does_not_turn_into_music_search(self):
         await self.pair()
         self.a.svc.cfg.memory.enabled = False

@@ -9,6 +9,14 @@ import httpx
 from .phrases import strip_wake_word
 
 
+# Exact state_name values from the local Roborock service. Dock maintenance
+# (e.g. washing_the_mop) is neither room cleaning nor a completed return.
+CLEANING_STATES = frozenset({"cleaning", "spot_cleaning", "segment_cleaning", "zoned_cleaning",
+                             "clean_mop_cleaning", "segment_clean_mop_cleaning", "zoned_clean_mop_cleaning"})
+MOPPING_STATES = frozenset({"robot_status_mopping", "segment_mopping", "zoned_mopping",
+                            "clean_mop_mopping", "segment_clean_mop_mopping", "zoned_clean_mop_mopping"})
+WORKING_STATES = CLEANING_STATES | MOPPING_STATES
+
 ROOM_ALIASES = {
     "коридор": "коридор", "коридоре": "коридор",
     "кабинет": "кабинет", "кабинете": "кабинет",

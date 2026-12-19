@@ -22,6 +22,7 @@ from .emby_commands import DENY_RE, Command, GENRES, request as emby_request, sp
 from .memory import Embedder, Memory, handle_voice as memory_handle_voice
 from .phrases import DICTATED_REMINDER
 from .scenario_parse import RULES as SCENARIO_RULES, parse as parse_scenario
+from .vacuum import CLEANING_STATES, MOPPING_STATES
 
 log = logging.getLogger("assistant")
 MARKER = "__kolonka_notify__:"
@@ -91,7 +92,10 @@ SCENARIO_LABELS = {action: label for action, label, _ in SCENARIO_RULES}
 
 # Короткие состояния устройств: одни и те же формулировки для отчёта «как дела дома»
 # и для ответов на точечные вопросы, чтобы два места не разъезжались.
-_VACUUM_STATES = {"charging": "заряжается на базе", "cleaning": "убирается", "paused": "на паузе",
+_VACUUM_STATES = {**dict.fromkeys(CLEANING_STATES, "убирается"), **dict.fromkeys(MOPPING_STATES, "моет пол"),
+                  "charging": "заряжается на базе", "charging_complete": "заряжен на базе", "paused": "на паузе",
+                  "charging_problem": "сообщает об ошибке зарядки", "charger_disconnected": "отключён от зарядки",
+                  "washing_the_mop": "промывает насадку", "device_offline": "не в сети",
                   "returning_home": "возвращается на базу", "docking": "стыкуется с базой",
                   "idle": "ожидает задания", "error": "сообщает об ошибке"}
 _LOTOK_STATES = {"cleaning": "Сейчас лоток очищается.", "idle": "Лоток ожидает команды.",
@@ -1861,7 +1865,12 @@ class Assistant:
         self.store.update_job(job["id"], device, status="cancelled")
         return Reply("Отменила расписание: " + job["label"] + ".")
 
-    def _task_reply(self, device, t, raw, ctx, dialog):
+    def dictated_chain(self, device, raw, ctx, dialog):
+        """A whole batch can be the body of an active note or reminder, never its execution."""
+        reply = self._task_reply(device, normal(raw), raw, ctx, dialog, literal=True)
+        return reply or Reply("Диктовка закончилась. Ничего не меняю.")
+
+    def _task_reply(self, device, t, raw, ctx, dialog, *, literal=False):
         """One question, one answer in the same conversation. New commands route normally."""
         self.store.set_context(device)
         if ctx.get("dialog") != dialog or not 0 <= time.time() - ctx.get("ts", 0) <= TASK_REPLY_TTL:
@@ -1875,7 +1884,7 @@ class Assistant:
             if ctx["due"] <= time.time():
                 return Reply("Время уже прошло. Повтори команду с новым временем.", True)
             return self.create_schedule(device, "alarm", "Пора вставать", ctx["due"], {}, dialog=dialog)
-        if not t or _NEW_REQUEST.match(answer) or raw.rstrip().endswith("?"):
+        if not t or (not literal and (_NEW_REQUEST.match(answer) or raw.rstrip().endswith("?"))):
             return None
         if ctx["pending"] == "note_text":
             self.store.add_item(device, "note", normal(raw))
@@ -1905,12 +1914,13 @@ class Assistant:
                 return Reply("Не поняла время. Повтори команду целиком.", True)
         return self.create_schedule(device, ctx["kind"], ctx["label"], due, rec, dialog=dialog, source=t)
 
-    def create_schedule(self, device, kind, label, due, recurrence, *, dialog=None, source=""):
+    def create_schedule(self, device, kind, label, due, recurrence, *, dialog=None, source="", requested_seconds=0):
+        interval_seconds = requested_seconds or due - time.time()
         jid = self.store.add_job(device, kind, label, due, recurrence)
         schedule_followup.remember(self.store, device, jid, dialog, time.time(), schedule_followup.single_unit(source))
         if kind in ("timer", "pomodoro"):
             name = "Рабочий интервал" if kind == "pomodoro" else _timer_name(label)
-            interval = say_duration(due - time.time(), accusative=True)
+            interval = say_duration(interval_seconds, accusative=True)
             return Reply(f"{name} на {interval} запущен.")
         repeated = " По будням." if recurrence.get("days") == [0, 1, 2, 3, 4] else " С повторением." if recurrence else ""
         return Reply(f"{'Будильник' if kind == 'alarm' else 'Напоминание'}: {label}. {say_due(due, self.tz)}.{repeated}")

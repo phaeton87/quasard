@@ -29,7 +29,7 @@ import numpy as np
 
 from fastapi import WebSocket, WebSocketDisconnect
 
-from . import aliceapi, command_plan, emby, intents, lotok, media_choices, music, overlap, protocol as P, timer_speech, vacuum, webtools
+from . import aliceapi, command_chain, command_plan, emby, intents, lotok, media_choices, music, overlap, protocol as P, timer_speech, vacuum, webtools
 from .emby_commands import DENY_RE
 from .phrases import tts_list_parts
 from .asr import ASR_RATE, EndpointDetector, Recognizer, _is_russian
@@ -1024,14 +1024,15 @@ class UniproxySession:
         return f"Дальше в очереди: {names}."
 
     async def _confirm_playback(self, ref: str, request_id: str, seq: int, directives: list[dict],
-                                attempt: tuple) -> None:
+                                attempt: tuple, prefix=()) -> None:
         """Директивы уходят сразу; «Включила» — только по доказанному запуску этого трека."""
         track, label = attempt
         since = time.time()
         await self.send_json(P.vins_response(ref, request_id, self.session_id, seq, "", speech="",
                                              directives=directives))
         started = await self.svc.music.wait_playback_started(self.device_id, request_id, track.id, since)
-        await self.say_unsolicited(label if started else "Команда отправлена, запуск не подтверждён.")
+        message = label if started else "Команда отправлена, запуск не подтверждён."
+        await self.say_unsolicited(" ".join([*prefix, message]))
 
     async def _on_server_action(self, header: dict, payload: dict, event: dict) -> None:
         ref = header.get("messageId", "")
@@ -1283,6 +1284,15 @@ class UniproxySession:
         # A dictated note can itself contain a command. Keep the original phrasing
         # until the assistant decides whether it is an answer or a new request.
         dictating = ctx.get("pending") in ("note_text", "schedule_label") and ctx.get("dialog") == self.session_id
+        if store and not (media_offer or timer or getattr(assistant, "ringing", {}).get(self.device_id)):
+            batch = command_chain.parse(text, self.cfg.device.timezone)
+            if batch and dictating:
+                self._remember_command(event_id)
+                reply = assistant.dictated_chain(self.device_id, text, ctx, self.session_id)
+                await self._speak_sentences(ref, request_id, seq, _aiter([reply.text]), [], False)
+                return
+            if batch and not ctx.get("pending"):
+                return await self._answer_chain(ref, request_id, seq, batch, turn)
         interpreted = timer_reply(interpret_voice(text, dictating=dictating), bool(timer))
         if interpreted is None:
             self._clear_offers()
@@ -1350,7 +1360,81 @@ class UniproxySession:
             self._search_offer = None
         await self._dispatch(ref, request_id, seq, text, track_command, source=source, turn=turn, topic=topic)
 
-    async def _dispatch(self, ref, request_id, seq, text, track_command, source=None, turn=None, resolved=False, topic=False):
+    async def _answer_chain(self, ref, request_id, seq, batch, turn):
+        """One station response for the batch. Never feed an individual step back into chat."""
+        assistant = self.svc.assistant
+        device, dialog = self.device_id, self.session_id
+        answers, directives = [], []
+        attempt = None
+        if batch.error:
+            await self._speak_sentences(ref, request_id, seq, _aiter([batch.error]), [], True)
+            return
+        event = ref or request_id
+        receipts = getattr(self, "_command_receipts", ())
+        if event and (dialog, event) in receipts:
+            await self._speak_sentences(ref, request_id, seq, _aiter([]), [], False)
+            return
+        self._remember_command(event)
+        self._command_offer = self._search_offer = None
+        started_at = time.time()
+        for index, step in enumerate(batch.steps):
+            if turn is not self._command_turn or self.session_id != dialog:
+                return
+            kind, value = step.kind, step.value
+            try:
+                if kind == "play":
+                    # The normal handler owns power-on, wait prompts and title choices.
+                    return await self._dispatch(ref, request_id, seq, "", value, prefix=answers)
+                if kind == "robot":
+                    speech = await self._run_robot(value, assistant, turn)
+                elif kind == "tray":
+                    assistant.store.set_setting(device, "last_domain", "lotok")
+                    speech = await self.svc.lotok.clean()
+                elif kind == "tv":
+                    assistant.store.set_setting(device, "last_domain", "tv")
+                    speech = await self.svc.emby.execute(value, device)
+                elif kind == "music":
+                    assistant.store.set_setting(device, "last_domain", "music")
+                    speech, actions, started = await self._music_command(request_id, *value)
+                    directives.extend(actions)
+                    if started is not None and actions:
+                        attempt = started
+                elif kind == "volume":
+                    directives.extend(value)
+                    continue
+                else:
+                    speech = await command_chain.local_step(assistant, device, dialog, f"{event}/{index}",
+                                                            step, started_at)
+            except Exception:
+                log.exception("Не удался шаг %d (%s)", index + 1, kind)
+                speech = f"Не получилось выполнить {index + 1}-ю команду."
+            if speech:
+                answers.append(speech)
+        if turn is not self._command_turn or self.session_id != dialog:
+            return
+        if attempt:
+            self._answer_users.pop((ref, request_id), None)
+            await self._confirm_playback(ref, request_id, seq, directives, attempt, prefix=answers)
+            return
+        await self._speak_sentences(ref, request_id, seq, _aiter(answers), directives, False,
+                                    force_listen=assistant.conversational(device))
+
+    async def _run_robot(self, command, assistant, turn):
+        if assistant:
+            assistant.store.set_setting(self.device_id, "last_domain", "vacuum")
+        plans = getattr(assistant, "plans", None)
+        cancelled = plans and command.action in ("stop", "dock") and plans.cancel_room_queues(self.device_id)
+        speech = await self.svc.vacuum.execute(command)
+        if cancelled:
+            speech += " Очередь комнат отменена."
+        if assistant and self.svc.vacuum.last_ok and command.action == "clean":
+            if turn is self._command_turn and command.room not in (None, "все"):
+                self._cleaning_offer = (self.session_id, time.monotonic() + 60, command.mode)
+            assistant.store.set_setting(self.device_id, "vacuum_last",
+                                        {"room": command.room, "mode": command.mode, "ts": time.time()})
+        return speech
+
+    async def _dispatch(self, ref, request_id, seq, text, track_command, source=None, turn=None, resolved=False, topic=False, prefix=()):
         assistant = getattr(self.svc, "assistant", None)
         can_plan = source and turn is self._command_turn and command_plan.available(assistant, self.device_id)
         if assistant and track_command is None:
@@ -1395,15 +1479,7 @@ class UniproxySession:
             return
         vacuum_command = vacuum.match(text)
         if vacuum_command is not None:
-            if assistant:
-                assistant.store.set_setting(self.device_id, "last_domain", "vacuum")
-            speech = await self.svc.vacuum.execute(vacuum_command)
-            if assistant and self.svc.vacuum.last_ok and vacuum_command.action == "clean":
-                if (turn is self._command_turn and vacuum_command.room not in (None, "все")):
-                    self._cleaning_offer = (self.session_id, time.monotonic() + 60, vacuum_command.mode)
-                # последняя успешная команда — подсказка для «а теперь помой», «отправь его…»
-                assistant.store.set_setting(self.device_id, "vacuum_last",
-                                            {"room": vacuum_command.room, "mode": vacuum_command.mode, "ts": time.time()})
+            speech = await self._run_robot(vacuum_command, assistant, turn)
             await self._speak_sentences(ref, request_id, seq, _aiter([speech]), [],
                                         listen_on_question=False)
             return
@@ -1506,10 +1582,11 @@ class UniproxySession:
                 # Close the station's initial request promptly on a slow start.
                 # As with music, deliver the final result under a fresh request id.
                 async def waiting():
-                    nonlocal ref, request_id, seq
+                    nonlocal ref, request_id, seq, prefix
                     original = self._answer_users.pop((ref, request_id), None)
                     await self._speak_sentences(ref, request_id, seq,
-                        _aiter(["Жду, пока телевизор откроет Эмби."]), [], False)
+                        _aiter([*prefix, "Жду, пока телевизор откроет Эмби."]), [], False)
+                    prefix = ()
                     ref, request_id, seq = "", str(uuid.uuid4()), 0
                     if original:
                         self._answer_users[(ref, request_id)] = original
@@ -1543,7 +1620,7 @@ class UniproxySession:
                     speech = f"Нашла несколько вариантов: {items}. Какой включить?"
                 elif tv_command.action != "find":
                     speech += " Какой вариант включить?"
-            await self._speak_sentences(ref, request_id, seq, _aiter([speech]), [],
+            await self._speak_sentences(ref, request_id, seq, _aiter([*prefix, speech]), [],
                                         listen_on_question=True)
             return
         intent = intents.match(text, timezone=self.cfg.device.timezone)
