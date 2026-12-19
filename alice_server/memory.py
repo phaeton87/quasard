@@ -139,6 +139,8 @@ class Memory:
         vec = await self.embedder.embed([f"{row['title']}. {row.get('body', '')}".strip()])
         if vec is None or vec.shape[0] != 1:
             return False
+        if self.store.memory_row(row["id"]) != row:
+            return False
         self.store.set_memory_vec(row["id"], self.embedder.model, int(vec.shape[1]),
                                   vec[0].astype(np.float32).tobytes())
         return True
@@ -170,6 +172,8 @@ class Memory:
             return 0
         done = 0
         for row, vec in zip(rows, vecs):
+            if self.store.memory_row(row["id"]) != row:
+                continue
             self.store.set_memory_vec(row["id"], self.embedder.model, int(vec.shape[0]),
                                       vec.astype(np.float32).tobytes())
             done += 1

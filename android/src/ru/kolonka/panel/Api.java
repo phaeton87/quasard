@@ -108,6 +108,7 @@ public class Api {
         private final OnDelta sink;
         private volatile HttpURLConnection connection;
         private volatile boolean cancelled;
+        private int after;
 
         ChatRequest(OnDelta sink) { this.sink = sink; }
 
@@ -131,6 +132,10 @@ public class Api {
                     String type = event.optString("type");
                     if ("done".equals(type)) return checked(event);
                     if (!"delta".equals(type) || !(event.opt("text") instanceof String)) break;
+                    int seq = event.optInt("seq", 0);
+                    if (seq > 0 && seq <= after) continue;
+                    if (seq > after + 1) throw new ApiException(0, "Пропущен фрагмент ответа.");
+                    if (seq > 0) after = seq;
                     sink.append(event);
                 }
             }
@@ -147,8 +152,14 @@ public class Api {
     }
 
     JSONObject ask(String text, boolean sayOut, String effort, ChatRequest chat) throws ApiException {
-        JSONObject body = new JSONObject();
+        return ask(text, sayOut, effort, chat, new JSONObject());
+    }
+
+    JSONObject ask(String text, boolean sayOut, String effort, ChatRequest chat, JSONObject options) throws ApiException {
+        JSONObject body;
         try {
+            // Cancellation on the UI thread can still read the request id.
+            body = new JSONObject(options.toString());
             body.put("text", text);
             body.put("say_out", sayOut);
             body.put("stream", true);
@@ -157,7 +168,18 @@ public class Api {
             throw new ApiException(0, "Не удалось подготовить вопрос");
         }
         boolean thinking = effort != null && !"none".equals(effort);
-        return request("POST", "/ask", body, thinking ? 360000 : 120000, chat);
+        int timeout = thinking ? 360000 : 120000;
+        try {
+            return request("POST", "/ask", body, timeout, chat);
+        } catch (ApiException failure) {
+            if (failure.code != 0 || chat.cancelled || !body.has("request_id") || body.optBoolean("temporary"))
+                throw failure;
+            JSONObject resume = new JSONObject();
+            try {
+                resume.put("action", "resume").put("request_id", body.optString("request_id")).put("after", chat.after);
+            } catch (org.json.JSONException e) { throw failure; }
+            return request("POST", "/chat", resume, timeout, chat);
+        }
     }
 
     private JSONObject request(String method, String path, JSONObject body, int readTimeout) throws ApiException {

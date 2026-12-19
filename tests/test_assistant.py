@@ -238,6 +238,18 @@ class AssistantTests(unittest.IsolatedAsyncioTestCase):
         self.svc.emby.execute.assert_awaited_once()
         self.assertEqual(len(self.a.store.pending(time.time()+1)), 1)
 
+    async def test_speech_context_commits_once(self):
+        statements = []
+        self.a.store.db.set_trace_callback(statements.append)
+        try:
+            self.a.continue_conversation("s", update_domain=True)
+        finally:
+            self.a.store.db.set_trace_callback(None)
+        self.assertEqual(statements.count("COMMIT"), 1)
+        self.assertTrue(self.a.conversational("s"))
+        self.assertTrue(self.a.store.setting("s", "conversation_auto"))
+        self.assertEqual(self.a.store.setting("s", "last_domain"), "conversation")
+
     async def test_conversation_is_bounded_and_cancelled(self):
         self.assertTrue((await self.a.handle("s", "давай поговорим")).listen)
         self.assertTrue(self.a.conversational("s"))

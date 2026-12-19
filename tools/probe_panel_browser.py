@@ -127,11 +127,23 @@ def browse(username, password, mobile, shot_path):
             check("chat request aborted after navigation", page.evaluate("() => window.probeSignal.aborted"))
             answers = page.locator(".bubble.assistant:not(.muted) .bubble-text")
             count = answers.count()
-            box.fill("привет как дела")
+            # An isolated topic and deterministic arithmetic exercise the live stream
+            # without passing a test phrase to a provider, a station or an adapter.
+            page.locator(".desk-bar button").first.click()
+            page.once("dialog", lambda dialog: dialog.accept("Проверка выпуска"))
+            page.get_by_role("button", name="Новая тема", exact=True).click()
+            page.locator(".desk-bar button", has_text="Проверка выпуска").wait_for()
+            check("personal topic opened", True)
+            box.fill("2+2")
             started = time.monotonic()
             box.press("Enter")
             answers.nth(count).wait_for(timeout=75000)
             answer = answers.nth(count).inner_text().strip()
+            check("arithmetic result returned", "4" in answer or "четыр" in answer.lower())
+            page.get_by_role("button", name="Поручения", exact=True).click()
+            page.locator("dialog.desk-modal textarea").wait_for(timeout=12000)
+            page.get_by_role("button", name="Закрыть", exact=True).click()
+            check("tasks open and close", True)
             check("chat new answer in UI", bool(answer) and "Модель сейчас молчит" not in answer
                   and "Сейчас не получилось ответить" not in answer and answer != "Ответ пуст.",
                   "dt=%.1fs" % (time.monotonic() - started))

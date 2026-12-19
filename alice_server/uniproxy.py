@@ -765,7 +765,14 @@ class UniproxySession:
                 options = {"stats": stats} if isinstance(recognizer, Recognizer) else {}
                 if preview is not None:
                     options["prepared"] = preview.task
-                text = await recognizer.transcribe(pcm, **options)
+                if (preview is None and getattr(req, "preview_attempted", False)
+                        and isinstance(recognizer, Recognizer) and recognizer.cfg.engine == "openai"):
+                    # A continuation invalidated the short question. Give the configured
+                    # final decoder priority over a second local guess of that question.
+                    # transcribe_sync retains the normal local fallback on failure.
+                    text = await asyncio.to_thread(recognizer.transcribe_sync, pcm, stats=stats)
+                else:
+                    text = await recognizer.transcribe(pcm, **options)
             else:
                 text = ""
         except Exception:
@@ -1285,6 +1292,13 @@ class UniproxySession:
         # until the assistant decides whether it is an answer or a new request.
         dictating = ctx.get("pending") in ("note_text", "schedule_label") and ctx.get("dialog") == self.session_id
         if store and not (media_offer or timer or getattr(assistant, "ringing", {}).get(self.device_id)):
+            if not dictating and not ctx.get("pending"):
+                from . import taskboard
+                reply = await taskboard.voice(assistant, self.device_id, text, self.session_id)
+                if reply is not None:
+                    self._remember_command(event_id)
+                    await self._speak_sentences(ref, request_id, seq, _aiter([reply]), [], False, force_listen=True)
+                    return
             batch = command_chain.parse(text, self.cfg.device.timezone)
             if batch and dictating:
                 self._remember_command(event_id)
@@ -1479,6 +1493,12 @@ class UniproxySession:
             return
         vacuum_command = vacuum.match(text)
         if vacuum_command is not None:
+            # The legacy single-device control uses pause. An explicit stop during a
+            # confirmed multi-room task also cancels the pending room dependencies.
+            plans = getattr(assistant, "plans", None)
+            if (vacuum_command.action == "pause" and plans and re.search(r"\b(?:останови|стоп|прекрати)\b", text, re.I)
+                    and plans.current_cleaning(self.device_id)):
+                vacuum_command = vacuum.VacuumCommand(None, "vacuum", "stop")
             speech = await self._run_robot(vacuum_command, assistant, turn)
             await self._speak_sentences(ref, request_id, seq, _aiter([speech]), [],
                                         listen_on_question=False)
@@ -1682,7 +1702,6 @@ class UniproxySession:
             if assistant:
                 assistant.media_dialogue.references.pop(self.device_id, None)
                 assistant.media_dialogue.pending.pop(self.device_id, None)
-                assistant.store.set_setting(self.device_id, "last_domain", "conversation")
             spoken = False
             try:
                 async for s in self.svc.dialog.stream(self.device_id, text,
@@ -1707,7 +1726,7 @@ class UniproxySession:
         # Свободная беседа продолжается после любого содержательного ответа, а
         # не только если модель закончила его вопросительным знаком.
         if assistant:
-            assistant.continue_conversation(self.device_id)
+            assistant.continue_conversation(self.device_id, update_domain=True)
         # В режиме беседы не ждём всю модель: первая фраза озвучивается сразу,
         # а слушать дальше гарантирует режим беседы (force_listen).
         conversing = bool(assistant and assistant.conversational(self.device_id))
@@ -1794,7 +1813,10 @@ class UniproxySession:
                     self._active_out = {"sid": sid, "ref": ref, "request_id": request_id}
                 else:
                     await self._send_audio(sid, enc.silence(0.08))
-                data = enc.add(pcm, rate)
+                # Deliver the first Opus pages without encoding a whole sentence first.
+                # Keep one encoder and the original PCM for echo detection.
+                lead = rate // 4 if not first_audio and rate >= 4 else len(pcm)
+                data = enc.add(pcm[:lead] if lead < len(pcm) else pcm, rate)
                 await self._send_audio(sid, data)
                 timing = getattr(self, "_voice_timing", None)
                 if (not notice and data and timing and (timing.ref, timing.request_id) == (ref, request_id)
@@ -1802,6 +1824,8 @@ class UniproxySession:
                     timing.stats["reply_ms"] = round((time.monotonic() - timing.started) * 1000)
                     self._voice_timing = None
                     self.svc.recognizer.note_reply(timing.stats["reply_ms"], timing.stats.get("quiet_ms"))
+                if lead < len(pcm):
+                    await self._send_audio(sid, enc.add(pcm[lead:], rate))
                 previous = getattr(self, "_speech_reference", None) if first_audio else None
                 self._forget_reference()
                 self._speech_reference = overlap.append_speech(previous, pcm, rate)

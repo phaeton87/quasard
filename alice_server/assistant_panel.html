@@ -785,10 +785,28 @@ h2 .icon{color:var(--ink);width:1em;height:1em;vertical-align:-.1em;margin-right
   .btn,.chip,.quick-grid button,.tab,.circle-btn,.home-chat{transition:background-color .16s,border-color .16s,color .16s,box-shadow .12s}
 }
 </style>
+<style>
+.desk-modal[open]{display:flex;flex-direction:column;width:min(94vw,680px);height:min(84dvh,820px);max-height:90dvh;
+  border:1px solid var(--border);border-radius:20px;color:var(--text);background:var(--surface);padding:0;overflow:hidden}
+.desk-modal::backdrop{background:#11182780}
+.desk-head{display:flex;flex:none;align-items:center;justify-content:space-between;border-bottom:1px solid var(--border);padding:12px;gap:10px}
+.desk-head h2{margin:0;font-size:1.15rem}
+.desk-body{overscroll-behavior:contain;overflow-y:auto;min-height:0;padding:16px;scrollbar-gutter:stable;overflow-wrap:anywhere}
+.desk-body textarea{width:100%;margin:8px 0;resize:vertical}
+.desk-body .row,.desk-bar{display:flex;gap:8px;flex-wrap:wrap;margin:8px 0}
+.desk-item{border:1px solid var(--border);border-radius:14px;padding:12px;margin-top:12px;background:var(--surface-2)}
+.desk-preview,.desk-item p{white-space:pre-wrap}
+.desk-modal .btn,.desk-bar .btn{max-width:100%;white-space:normal;overflow-wrap:anywhere;min-height:40px}
+.desk-modal summary{cursor:pointer;padding:10px}
+.desk-open{margin-bottom:10px}
+.bubble pre{max-width:100%;overflow:auto;font-size:.88em}
+.bubble a,.bubble .msg-actions{color:inherit;text-decoration:underline}
+.msg-actions{display:block;background:none;border:none;padding:9px 0 0;opacity:.85;font-size:.76em;cursor:pointer}
+</style>
 </head>
 <body>
 <div id="app"></div>
 <script src="/assistant/static/vue.global.prod.js?v=3.15.0"></script>
-<script src="/assistant/static/panel_app.js?v=3.49.0"></script>
+<script src="/assistant/static/panel_app.js?v=4.0.0"></script>
 </body>
 </html>

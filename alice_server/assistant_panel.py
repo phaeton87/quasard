@@ -21,7 +21,7 @@ import httpx
 from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 
-from . import agenda, assistant_calendar, command_plan, intents, maintenance, phrases, voice_intent, webtools
+from . import agenda, assistant_calendar, chat, command_plan, intents, maintenance, phrases, voice_intent, webtools
 from .llm import FLASH_EFFORTS, FLASH_FIRST_PHRASE_S, PanelTurn, clean_for_speech, supports_flash_reasoning
 from .scenario_parse import parse as parse_scenario
 
@@ -348,6 +348,9 @@ def router(assistant):
     # exposed by /data, and a service restart safely invalidates receipts.
     item_undo: dict[tuple[str, int], tuple[str, bytes, float, float]] = {}
     _ensure_admin(assistant)
+    hub = chat.Hub(assistant) if getattr(assistant, "store", None) else None
+    from .taskboard import Board
+    board = Board(assistant) if hub else None
 
     def role_of(device):
         if not device.startswith("acc:"):
@@ -356,6 +359,8 @@ def router(assistant):
         return row["role"] if row else None
 
     def identity(request):
+        if hub is None:
+            raise HTTPException(503, "Хранилище панели не подключено")
         token = request.cookies.get("assistant_session", "")
         # Пустой токен не должен совпадать со случайной строкой в БД: сразу 401.
         if not token:
@@ -363,6 +368,9 @@ def router(assistant):
         row = assistant.store.db.execute("SELECT expires FROM panel_sessions WHERE token=?", (token,)).fetchone()
         if not row or row[0] < time.time():
             raise HTTPException(401, "Нужен логин и пароль.")
+        expected = request.headers.get("x-panel-session")
+        if expected and expected != hashlib.sha256(token.encode()).hexdigest():
+            raise HTTPException(401, "Сеанс панели изменился")
         # A session belonging to a removed account must not be renewed.
         device = assistant.store.setting("panel", token, None)
         if not isinstance(device, str) or not device or (device.startswith("acc:") and not role_of(device)):
@@ -475,6 +483,7 @@ def router(assistant):
                     raise HTTPException(422, "Нельзя удалить единственного админа")
             with assistant.store.db:
                 device = "acc:" + username
+                hub.purge(device)
                 # Preserve shared legacy records on account removal. Do not copy
                 # the user's chat, credentials, contexts or pending announcements.
                 station, shared = assistant.store.household(device)
@@ -557,6 +566,10 @@ def router(assistant):
             assistant.store.db.execute(
                 "DELETE FROM settings WHERE device='panel' AND value=? AND name<>?",
                 (json.dumps("acc:" + username), keep))
+        # Revoked sessions must not continue receiving deltas from open streams.
+        for transfer in list(hub.active.values()):
+            if transfer.key[0] == "acc:" + username and transfer.session != keep:
+                transfer.cancel()
         return {"ok": True}
 
     @api.post("/recover/send")
@@ -612,6 +625,7 @@ def router(assistant):
                 (json.dumps("acc:" + row["username"]),))
             assistant.store.db.execute("DELETE FROM settings WHERE device='panel' AND value=?",
                                        (json.dumps("acc:" + row["username"]),))
+        hub.invalidate("acc:" + row["username"])
         return {"ok": True}
 
     @api.post("/pair")
@@ -630,6 +644,14 @@ def router(assistant):
         sd = settings_device(device)
         keys = ("notifications", "dnd", "private", "verbosity", "scene_away", "scene_sleep", "scene_cinema")
         settings = {key: assistant.store.setting(sd, key, None) for key in keys}
+        settings["chat_private"] = chat.private(assistant.store, device)
+        settings["station_private"] = bool(settings["private"]) if sd != device else None
+        settings["private"] = settings["chat_private"]
+        settings["workspace"] = 4
+        settings["panel_session"] = hashlib.sha256(request.cookies["assistant_session"].encode()).hexdigest()
+        settings["chat_epoch"] = hub.generations.get(device, 0)
+        settings["topic_ids"] = [r[0] for r in assistant.store.db.execute(
+            "SELECT id FROM chat_topics WHERE owner=? ORDER BY id", (device,))]
         if (effort := chat_effort(device)) is not None:
             settings["chat_reasoning"] = effort
         settings["calendar_connected"] = bool(assistant.store.setting(sd, "calendar_ics", ""))
@@ -647,8 +669,16 @@ def router(assistant):
         history = [{"role": row["role"], "content": row["content"][:500], "created": row["created"]}
                    for row in assistant.store.db.execute(
                        "SELECT role, content, created FROM history WHERE device=? ORDER BY id DESC LIMIT 20", (device,))]
+        if settings["chat_private"]:
+            history = []
         # Payload может включать закрытые ссылки календаря; наружу только поля интерфейса.
-        return {"items": [{k: i[k] for k in ("id", "kind", "title", "value", "done", "created")}
+        summary = "Поручения и шаблоны"
+        current = assistant.store.plans(device, statuses=("planned","running","failed","paused"))
+        active = [p for p in current if p["source"] == "workspace"]
+        if active:
+            target = next((p for p in active if p["status"]=="failed"),active[0])
+            summary = target["label"] + " · " + board.card(target)["status"]
+        return {"task_summary":summary, "items": [{k: i[k] for k in ("id", "kind", "title", "value", "done", "created")}
                           | ({"revision": _note_revision(i["title"], i["value"])} if i["kind"] == "note" else {})
                           for i in assistant.store.items(device)],
                 "jobs": [{k: j[k] for k in ("id", "kind", "label", "due", "status", "remaining")}
@@ -893,13 +923,43 @@ def router(assistant):
         for key, value in data.items():
             if key == "chat_reasoning":
                 assistant.store.set_setting(account, key, value)
-            elif key in ("notifications", "private") and type(value) is bool:
+            elif key in ("chat_private", "station_private", "private") and type(value) is bool:
+                # Legacy clients send a single switch. They cannot silently undo a 4.0 preference.
+                if key == "station_private" and role_of(account) != "admin":
+                    raise HTTPException(403, "Настройки колонки доступны администратору")
+                if key == "private" and not value and (
+                    assistant.store.setting(account, "privacy_v4") or
+                    (role_of(account) == "admin" and assistant.store.setting(device, "privacy_v4"))
+                ):
+                    continue
+                if key != "private":
+                    assistant.store.set_setting(account, "privacy_v4", True)
+                if key != "station_private":
+                    if chat.private(assistant.store, account) != value:
+                        hub.invalidate(account)
+                    assistant.store.set_setting(account, "chat_private", value)
+                    if value:
+                        assistant.store.forget_history(account)
+                        assistant.store.set_setting(account, "last_answer", "")
+                if key != "chat_private" and role_of(account) == "admin":
+                    if device == account:
+                        if key == "station_private":
+                            raise HTTPException(409,"Колонка ещё не привязана")
+                        continue
+                    if key == "station_private" and not assistant.store.setting(device, "privacy_v4"):
+                        # Freeze the legacy default before the first independent station change.
+                        for row in assistant.store.db.execute("SELECT username FROM accounts").fetchall():
+                            owner = "acc:" + row["username"]
+                            if assistant.store.setting(owner,"chat_private") is None:
+                                assistant.store.set_setting(owner,"chat_private",chat.private(assistant.store,owner))
+                        assistant.store.set_setting(device,"privacy_v4",True)
+                    assistant.store.set_setting(device, "private", value)
+                    if value:
+                        hub.invalidate(device)
+                        assistant.store.forget_history(device)
+                        assistant.store.set_setting(device, "last_answer", "")
+            elif key == "notifications" and type(value) is bool:
                 assistant.store.set_setting(device, key, value)
-                if key == "private" and value:
-                    assistant.store.forget_history(device)
-                    assistant.store.set_setting(device, "last_answer", "")
-                    assistant.last_answers.pop(device, None)
-                    assistant.svc.dialog.reset(device)
             elif key == "verbosity" and value in ("short", "long"):
                 assistant.store.set_setting(device, key, value)
             elif key == "dnd" and (value is None or isinstance(value, list) and len(value) == 2 and all(type(v) is int and 0 <= v < 24 for v in value)):
@@ -1016,6 +1076,10 @@ def router(assistant):
         assistant.store.update_job(run_id, device, status="cancelled")
         return {"ok": True}
 
+    @api.post("/tasks")
+    async def workspace_tasks(request: Request):
+        return await board.api(identity(request), await request.json())
+
     @api.post("/plan")
     async def plan_action(request: Request):
         device = identity(request)
@@ -1025,6 +1089,8 @@ def router(assistant):
             plan = assistant.store.plan(int(data.get("id", 0)), device)
             if not plan:
                 raise HTTPException(404, "Задание не найдено")
+            if plan["source"] == "workspace":
+                raise HTTPException(409, "Открой поручение в обновлённой панели")
             for step in assistant.store.steps(plan["id"]):
                 if step["status"] == "pending":
                     assistant.store.update_step(step["id"], status="cancelled")
@@ -1033,7 +1099,9 @@ def router(assistant):
             step = assistant.store.step(int(data.get("step_id", 0)))
             if not step or not assistant.store.plan(step["plan_id"], device):
                 raise HTTPException(404, "Шаг не найден")
-            if step["status"] in ("running", "waiting"):
+            if assistant.store.plan(step["plan_id"], device)["source"] == "workspace":
+                raise HTTPException(409, "Открой поручение в обновлённой панели")
+            if step["status"] != "pending":
                 raise HTTPException(409, "Шаг уже выполняется — отменить его нельзя")
             assistant.store.update_step(step["id"], status="cancelled")
         else:
@@ -1088,17 +1156,32 @@ def router(assistant):
         device = identity(request)
         data = await request.json()
         if data.get("action") == "clear":
+            hub.invalidate(device)
             assistant.store.forget_history(device)
             assistant.store.set_setting(device, "last_answer", "")
             assistant.last_answers.pop(device, None)
             return {"ok": True}
         raise HTTPException(422, "Неизвестное действие")
 
+    @api.post("/chat")
+    async def chat_action(request: Request):
+        owner = identity(request)
+        data = await request.json()
+        if identity(request) != owner:
+            raise HTTPException(401, "Сеанс панели изменился")
+        result = await hub.action(owner, request.cookies["assistant_session"], data)
+        # A semantic search can outlive the requesting session.
+        if data.get("action") == "search" and identity(request) != owner:
+            raise HTTPException(401, "Сеанс панели изменился")
+        return result
+
     @api.post("/ask")
     async def ask(request: Request):
         """Чат с помощником из панели: те же интенты и диалог, что у колонки."""
         device = identity(request)
         data = await request.json()
+        if identity(request) != device:
+            raise HTTPException(401, "Сеанс панели изменился")
         saved = chat_effort(device)
         # Only clients explicitly sending the web selector may opt in.
         # Saved preferences must never slow down voice or other clients.
@@ -1111,12 +1194,56 @@ def router(assistant):
         text = phrases.strip_wake_word(text).strip()
         if not text:
             raise HTTPException(422, "Нужен вопрос до 1000 символов")
+        data["_epoch"] = hub.generations.get(device, 0)
+        data["_private"] = chat.private(assistant.store, device)
+        data.pop("_send", None)
+        if "request_id" in data:
+            async def produce(emit):
+                return await route_ask(request, device, dict(data, _send=emit), text, effort)
+            return hub.launch(device, request.cookies["assistant_session"], data, produce)
+        if data.get("topic") or data.get("temporary"):
+            raise HTTPException(422, "Нужен идентификатор запроса")
+        return await route_ask(request, device, data, text, effort)
+
+    async def route_ask(request, device, data, text, effort):
+        if data.get("_send") and not data.get("temporary") and not data["_private"]:
+            matches = await hub.recall(device, data.get("topic",0), text)
+            if matches is not None:
+                lines = [datetime.fromtimestamp(m["created"], ZoneInfo(assistant.tz)).strftime("%d.%m.%Y")
+                         + " · " + m["title"] for m in matches]
+                answer = "Сохранённые решения\n" + "\n".join(lines) if lines else "Сохранённых решений по этой теме не нашла."
+                return await finish_ask(request,data,device,text,answer,False,meta={"sources":matches})
+            if data.get("topic") and re.search(r"придут гости|к приходу гостей|когда .*законч|после уборки",text,re.I):
+                try:
+                    card = (await board.api(device, {"action":"preview","text":text}))["card"]
+                except HTTPException as e:
+                    return await finish_ask(request,data,device,text,e.detail,False)
+                return await finish_ask(request,data,device,text,
+                    "Черновик в «Поручениях». Проверь перед запуском.\n"+"\n".join(card["lines"]),False)
+        if data.get("topic") or data.get("temporary") or data["_private"]:
+            from .assistant_math import calculate
+            math = calculate(text)
+            if math is not None:
+                return await finish_ask(request, data, device, text, math, False)
+            # Older clients omit request_id. Keep private turns isolated there too.
+            if not data.get("_send") and data.get("stream") is True:
+                return stream_response(request, data, device, text, effort)
+            return await chat_reply(request, data, device, text, effort, emit=data.get("_send"))
         # Resolve spoken timer lengths before a generic «поставь ...» music search.
         from . import command_chain
         from .spoken_time import timer_request
         _ctx_now = assistant.store.context(device)
         dictating = _ctx_now.get("dialog") == device and _ctx_now.get("pending") in ("note_text", "schedule_label")
         batch = None if assistant.ringing.get(device) else command_chain.parse(text, assistant.tz)
+        if (data.get("_send") and not dictating and not _ctx_now.get("pending")
+                and ((batch and not batch.local) or re.search(r"придут гости|к приходу гостей|когда .*законч|после уборки", text, re.I))):
+            try:
+                card = (await board.api(device, {"action": "preview", "text": text}))["card"]
+            except HTTPException as exc:
+                answer = exc.detail
+            else:
+                answer = "Черновик в «Поручениях». Проверь перед запуском.\n" + "\n".join(card["lines"])
+            return await finish_ask(request, data, device, text, answer, False)
         if batch and dictating:
             reply = assistant.dictated_chain(device, text, _ctx_now, device)
             return await finish_ask(request, data, device, text, reply.text, False)
@@ -1136,8 +1263,10 @@ def router(assistant):
                 and not assistant.ringing.get(device) and not _ctx_now.get("pending")
                 and not _ctx_now.get("job_id") and not _ctx_now.get("schedule_focus")
                 and assistant.store.setting(device, "last_domain", "") == "conversation"):
-            return stream_response(request, data, device, text, effort,
-                                   "Продолжи предыдущий ответ, добавь подробности и примеры без повторения уже сказанного.")
+            prompt = "Продолжи предыдущий ответ, добавь подробности и примеры без повторения уже сказанного."
+            if data.get("_send"):
+                return await chat_reply(request, data, device, text, effort, emit=data["_send"], prompt=prompt)
+            return stream_response(request, data, device, text, effort, prompt)
         if not dictating:
             text = timer_request(text) or text
         routed = intents.route(text, assistant.tz)
@@ -1209,6 +1338,8 @@ def router(assistant):
                 else:
                     answer = "Хорошо, молчу."
         else:
+            if data.get("_send"):
+                return await chat_reply(request, data, device, text, effort, emit=data["_send"])
             if data.get("stream") is True:
                 return stream_response(request, data, device, text, effort)
 
@@ -1229,7 +1360,21 @@ def router(assistant):
                                  headers={"X-Accel-Buffering": "no", "Cache-Control": "no-store, no-transform"})
 
     async def chat_reply(request, data, device, text, effort, *, emit=None, prompt=None):
-        turn = PanelTurn(effort or "none", incremental=bool(emit)) if effort is not None or emit else None
+        turn = PanelTurn(effort or "none", incremental=bool(emit), managed=True) if effort is not None or emit else None
+        topic = data.get("topic", 0)
+        isolated = topic or data.get("temporary") or data["_private"]
+        if isolated:
+            turn = turn or PanelTurn()
+            turn.history = []
+            if data.get("temporary") or data["_private"]:
+                turn.scope = secrets.token_hex(12)
+                recent = data.get("recent", [])
+                if isinstance(recent, list):
+                    turn.history = [{"role": m["role"], "content": str(m.get("content", ""))[:1500]}
+                                    for m in recent[-8:] if isinstance(m, dict) and m.get("role") in ("user", "assistant")]
+            else:
+                turn.history = hub.history(device, topic)
+                turn.scope = str(topic)
         options = {"panel": turn} if turn else {}
         collected = []
         limit = FLASH_FIRST_PHRASE_S + 40 if effort and effort != "none" else None
@@ -1244,7 +1389,7 @@ def router(assistant):
                         if part:
                             collected.append(part)
             answer = ("" if emit else " ").join(collected).strip()
-            if answer:
+            if answer and not isolated and data["_epoch"] == hub.generations.get(device, 0):
                 assistant.store.set_setting(device, "last_domain", "conversation")
         except (TimeoutError, httpx.HTTPError) as exc:
             log.warning("Диалог панели не ответил (%s), деградированный ответ", type(exc).__name__)
@@ -1257,21 +1402,26 @@ def router(assistant):
         if emit and degraded and collected:
             # Never save or announce a partial answer as complete.
             return {"ok": False, "incomplete": True}
-        result = await finish_ask(request, data, device, text, answer, degraded, formatted=bool(emit))
-        if not degraded:
-            result.update(_responder(turn))
-        return result
+        return await finish_ask(request, data, device, text, answer, degraded, formatted=bool(emit),
+                                meta={} if degraded else _responder(turn))
 
-    async def finish_ask(request, data, device, text, answer, degraded, *, formatted=False):
+    async def finish_ask(request, data, device, text, answer, degraded, *, formatted=False, meta=None):
         if not answer:
             answer = "Сейчас не получилось ответить."
-        if not degraded:
-            assistant.record(device, text, answer)
+        if (identity(request) != device or data["_epoch"] != hub.generations.get(device, 0)
+                or not hub.current(device, data)
+                or data["_private"] != chat.private(assistant.store, device)):
+            return {"ok": False, "incomplete": True}
+        result = {"ok": True, "answer": answer, **(meta or {})}
+        if not degraded and not data["_private"]:
+            mid = hub.save(device, data, text, answer, result)
+            if mid:
+                result["message_id"] = mid
         # A cancelled browser request cannot undo actions already executed.
         # Avoid starting a new announcement once the client is gone.
         spoken = False
-        result = {"ok": True, "answer": answer}
-        if data.get("say_out") and not degraded and not await request.is_disconnected():
+        if (data.get("say_out") and not result.get("sources") and not degraded and not data.get("temporary") and not data["_private"]
+                and not data.get("topic") and not await request.is_disconnected()):
             speech = clean_for_speech(answer) if formatted else answer
             if _station_status(assistant, device) == "online":
                 spoken = assistant.speak_on_station(speech)
@@ -1282,7 +1432,8 @@ def router(assistant):
 
     @api.post("/logout")
     async def logout(request: Request, response: Response):
-        identity(request)
+        owner = identity(request)
+        hub.invalidate(owner, session=request.cookies["assistant_session"])
         with assistant.store.db:
             token = request.cookies.get("assistant_session")
             assistant.store.db.execute("DELETE FROM panel_sessions WHERE token=?", (token,))

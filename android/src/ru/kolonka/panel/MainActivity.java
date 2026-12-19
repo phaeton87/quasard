@@ -32,6 +32,12 @@ public class MainActivity extends PanelActivity {
 
     Drafts drafts;
     private Api api;
+    private String sessionToken;
+
+    boolean sameSession() {
+        return !isFinishing() && !isDestroyed() && sessionToken != null
+                && !sessionToken.isEmpty() && sessionToken.equals(Prefs.token(this));
+    }
     private TabChat chatTab;
     private TabItems itemsTab;
     private TabTimers timersTab;
@@ -62,7 +68,8 @@ public class MainActivity extends PanelActivity {
         super.onCreate(savedInstanceState);
         Prefs.applyNightMode(this);
         setContentView(R.layout.activity_main);
-        api = new Api(Prefs.url(this), Prefs.token(this));
+        sessionToken = Prefs.token(this);
+        api = new Api(Prefs.url(this), sessionToken);
         loadError = findViewById(R.id.loadError);
         loadErrorText = findViewById(R.id.loadErrorText);
         loadErrorText.setOnClickListener(v -> new android.app.AlertDialog.Builder(this)
@@ -123,7 +130,9 @@ public class MainActivity extends PanelActivity {
         navTimers.setOnClickListener(v -> showTab(2));
         navMore.setOnClickListener(v -> showTab(3));
 
-        findViewById(R.id.menuPlans).setOnClickListener(v -> startActivity(new Intent(this, PlansActivity.class)));
+        findViewById(R.id.menuPlans).setOnClickListener(v -> {
+            if (!chatTab.openTasks()) startActivity(new Intent(this, PlansActivity.class));
+        });
         findViewById(R.id.menuMemory).setOnClickListener(v -> startActivity(new Intent(this, MemoryActivity.class)));
         findViewById(R.id.menuHistory).setOnClickListener(v -> startActivity(new Intent(this, HistoryActivity.class)));
         findViewById(R.id.menuSettings).setOnClickListener(v -> openSettings("settings"));
@@ -147,6 +156,7 @@ public class MainActivity extends PanelActivity {
         super.onResume();
         UpdateManager.retryInstall(this);
         if (itemsTab == null || isFinishing()) return;
+        if (!sameSession()) { relaunchLogin(); return; }
         foreground = true;
         refresh();
         homeView.postDelayed(sync, 12000);
@@ -154,6 +164,9 @@ public class MainActivity extends PanelActivity {
 
     @Override protected void onPause() {
         foreground = false;
+        ++generation;
+        reading = false;
+        if (chatTab != null) chatTab.pause();
         if (homeView != null) homeView.removeCallbacks(sync);
         super.onPause();
     }
@@ -171,7 +184,7 @@ public class MainActivity extends PanelActivity {
 
     private void syncVisible() {
         if (currentTab == HOME) todayCard.loadQuietly();
-        if ((currentTab == 1 || currentTab == 2) && !reading
+        if ((currentTab == 0 || currentTab == 1 || currentTab == 2) && !reading
                 && !drafts.itemBusy && !drafts.jobBusy && !itemsTab.writing()) loadData(true);
     }
 
@@ -216,11 +229,15 @@ public class MainActivity extends PanelActivity {
         if (!chatTab.prefillFromHelp(phrase)) Ui.toast(this, "Черновик не заменён");
     }
 
+    void restoreChatVisibility() {
+        chatView.setVisibility(currentTab == 0 ? View.VISIBLE : View.GONE);
+    }
+
     private void showTab(int index) {
         currentTab = index;
         homeView.setVisibility(index == HOME ? View.VISIBLE : View.GONE);
         tint(navHome, index == HOME);
-        chatView.setVisibility(index == 0 ? View.VISIBLE : View.GONE);
+        chatView.setVisibility(index == 0 && !chatTab.suspended() ? View.VISIBLE : View.GONE);
         if (index == 0 && chatTab != null) chatTab.onShown();
         itemsView.setVisibility(index == 1 ? View.VISIBLE : View.GONE);
         timersView.setVisibility(index == 2 ? View.VISIBLE : View.GONE);
@@ -251,6 +268,7 @@ public class MainActivity extends PanelActivity {
     }
 
     void refresh() {
+        if (!foreground || !sameSession()) return;
         todayCard.loadQuietly();
         loadData(false);
     }
@@ -258,12 +276,13 @@ public class MainActivity extends PanelActivity {
     private void loadData(boolean background) {
         final int request = ++generation;
         final int effortRevision = chatTab.effortRevision();
+        final int topicRevision = chatTab.topicRevision();
         reading = true;
         new Thread(() -> {
             try {
                 JSONObject data = api.get("/data");
                 runOnUiThread(() -> {
-                    if (request != generation || isDestroyed() || isFinishing()) return;
+                    if (request != generation || !sameSession()) return;
                     reading = false;
                     if (background && (drafts.itemBusy || drafts.jobBusy || itemsTab.writing())) return;
                     dataFailed = false;
@@ -276,11 +295,11 @@ public class MainActivity extends PanelActivity {
                             "admin".equals(data.optString("role")) ? View.VISIBLE : View.GONE);
                     itemsTab.render(data);
                     timersTab.render(data);
-                    chatTab.seed(data, effortRevision);
+                    chatTab.seed(data, effortRevision, topicRevision);
                 });
             } catch (Api.ApiException e) {
                 runOnUiThread(() -> {
-                    if (request != generation || isDestroyed() || isFinishing()) return;
+                    if (request != generation || !sameSession()) return;
                     reading = false;
                     if (!background || !dataFailed || e.code == 401) onApiError(e);
                 });
@@ -304,7 +323,10 @@ public class MainActivity extends PanelActivity {
     }
 
     void relaunchLogin() {
-        Prefs.clearToken(this);
+        if (isFinishing() || isDestroyed()) return;
+        ++generation;
+        if (chatTab != null) chatTab.shutdown();
+        if (sameSession()) Prefs.clearToken(this);
         Intent i = new Intent(this, LoginActivity.class);
         i.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
         startActivity(i);

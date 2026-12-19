@@ -15,10 +15,17 @@ VC=$(python3 -c "import json,sys; print(json.load(open(sys.argv[1]))['version_co
 VN=$(python3 -c "import json,sys; print(json.load(open(sys.argv[1]))['version_name'])" "$REPO/downloads/version.json")
 echo "build: tree=$TREE version=$VN ($VC) SDK=$SDK"
 
+# Reproducible 3.47 input. Never include the signing files in the public inventory.
+base_sha=$(cd "$BASE"; find src res AndroidManifest.xml -type f -print0 | LC_ALL=C sort -z |
+    xargs -0 sha256sum | sha256sum | cut -d' ' -f1)
+[[ $base_sha == 3d5044f65d59147b6a6ff8590fddd76503feb0c45bf9e43cf43c4f295285694d ]] ||
+    { echo "Unexpected base Android source tree" >&2; exit 4; }
+[[ -z "$(cd "$BASE"; find src res AndroidManifest.xml -type l -print -quit)" ]] || exit 4
 cp -R "$BASE/AndroidManifest.xml" "$BASE/src" "$BASE/res" "$TREE/"
 cp "$REPO"/android/src/ru/kolonka/panel/*.java "$TREE/src/ru/kolonka/panel/"
 cp "$REPO/android/res/layout/layout_chat.xml" "$TREE/res/layout/"
 
+python3 "$REPO/tools/android_privacy.py" "$TREE"
 mkdir -p "$OUT/dex" "$OUT/classes" "$OUT/gen"
 
 "$BT/aapt2" compile --dir "$TREE/res" -o "$OUT/res.zip"

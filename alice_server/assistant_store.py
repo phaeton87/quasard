@@ -91,6 +91,10 @@ class AssistantStore:
                 cleanings INTEGER NOT NULL DEFAULT 0, cat TEXT NOT NULL DEFAULT '', updated REAL NOT NULL,
                 PRIMARY KEY (device, day));
         """)
+        from .chat import schema
+        schema(self.db)
+        from .taskboard import schema as task_schema
+        task_schema(self.db)
         self.db.commit()
         with self.db:
             self.db.execute("""UPDATE jobs SET status='notifying' WHERE kind='reminder' AND status='done'
@@ -121,12 +125,21 @@ class AssistantStore:
             pass
 
     def setting(self, device: str, name: str, default=None):
+        if name == "private" and device.startswith("acc:"):
+            personal = self.setting(device, "chat_private")
+            if personal is not None:
+                return personal
         row = self.db.execute("SELECT value FROM settings WHERE device=? AND name=?", (device, name)).fetchone()
         return json.loads(row[0]) if row else default
 
     def set_setting(self, device, name, value):
+        self.set_settings(device, {name: value})
+
+    def set_settings(self, device, values):
         with self.db:
-            self.db.execute("INSERT OR REPLACE INTO settings VALUES (?,?,?)", (device, name, json.dumps(value, ensure_ascii=False)))
+            self.db.executemany("INSERT OR REPLACE INTO settings VALUES (?,?,?)", (
+                (device, name, json.dumps(value, ensure_ascii=False)) for name, value in values.items()
+            ))
 
     def context(self, device, ttl=600):
         row = self.db.execute("SELECT * FROM context WHERE device=?", (device,)).fetchone()
@@ -556,7 +569,7 @@ class AssistantStore:
 
     def plans_active(self):
         return [dict(r) for r in self.db.execute(
-            "SELECT * FROM plans WHERE status IN ('planned','running') ORDER BY due,id")]
+            "SELECT * FROM plans WHERE status IN ('planned','running') OR (source='workspace' AND status='paused') ORDER BY due,id")]
 
     def update_plan(self, plan_id, device, **values):
         if not values or set(values) - {"status", "due", "label"}:

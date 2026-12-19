@@ -202,10 +202,14 @@ class Assistant:
     def conversational(self, device):
         return self.store.setting(device, "conversation_until", 0) > time.time()
 
-    def continue_conversation(self, device):
+    def continue_conversation(self, device, *, update_domain=False):
+        # Keep the entire transition durable in one commit before speech begins.
+        values = {"conversation_until": time.time() + 300}
         if not self.conversational(device):
-            self.store.set_setting(device, "conversation_auto", True)
-        self.store.set_setting(device, "conversation_until", time.time() + 300)
+            values["conversation_auto"] = True
+        if update_domain:
+            values["last_domain"] = "conversation"
+        self.store.set_settings(device, values)
 
     def conversation_silence(self, device):
         if self.store.setting(device, "conversation_auto", False):
@@ -1667,8 +1671,7 @@ class Assistant:
         fact = lookup(t)
         if fact:
             self.store.set_context(device, knowledge_source=fact[2], knowledge_url=fact[3])
-            self.store.set_setting(device, "last_domain", "conversation")
-            self.continue_conversation(device)
+            self.continue_conversation(device, update_domain=True)
             return Reply(fact[1], self.conversational(device))
         if t in ("откуда ты это знаешь", "какой источник", "назови источник") and ctx.get("knowledge_source"):
             return Reply("Источник этой справки: " + ctx["knowledge_source"] + ".")

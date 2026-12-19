@@ -347,6 +347,35 @@ class SpeechFlowTests(unittest.IsolatedAsyncioTestCase):
             await session._conversation("ref", "id", 2, "вопрос")
             tts.synth_pcm.assert_awaited_once_with("Получился ответ.")
 
+    async def test_first_opus_pages_precede_remainder_without_altering_audio(self):
+        from alice_server.audio import OggOpusStreamEncoder, split_ogg_pages
+
+        def pages(data):
+            # Exclude the random stream serial number and its dependent page CRC.
+            return [page[:14] + page[18:22] + page[26:] for page in split_ogg_pages(data, max_chunk=1)]
+
+        async def answer():
+            yield "Проверка."
+
+        for rate in (16000, 24000, 48000):
+            session = UniproxySession.__new__(UniproxySession)
+            session.cfg = Config()
+            session.session_id = "test"
+            session._tasks = set()
+            session._next_out_stream = 2
+            session._speaker_busy = Mock()
+            session.send_json = AsyncMock()
+            session._send_audio = AsyncMock()
+            pcm = np.sin(np.arange(rate * 2) * np.pi * 440 / rate).astype("float32") * 0.15
+            session.svc = SimpleNamespace(tts=SimpleNamespace(synth_pcm=AsyncMock(return_value=(pcm, rate))))
+            await session._speak_sentences("ref", "id", 1, answer(), [], False, force_listen=True)
+            session._forget_reference()
+            parts = [call.args[1] for call in session._send_audio.await_args_list]
+            self.assertGreaterEqual(len(parts[0].split(b"OggS")) - 1, 3)
+            self.assertGreaterEqual(len(parts), 3)
+            reference = OggOpusStreamEncoder()
+            self.assertEqual(pages(b"".join(parts)), pages(reference.add(pcm, rate) + reference.close()))
+
     async def test_forced_listening_sends_audio_while_model_still_generates(self):
         session = UniproxySession.__new__(UniproxySession)
         session.cfg = Config()
