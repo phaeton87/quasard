@@ -1,5 +1,5 @@
 import unittest
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 from alice_server import lotok, vacuum
 
@@ -54,8 +54,10 @@ class LotokTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_unknown_room_label_falls_back_without_keyerror(self):
         client = vacuum.Vacuum()
-        client._request = AsyncMock(return_value={"status": "ok"})
-        reply = await client.execute(vacuum.VacuumCommand(room="балкон", mode="dry"))
+        response = vacuum.httpx.Response(200, json={"status": "ok"})
+        with patch.object(vacuum.httpx.AsyncClient, "post", new_callable=AsyncMock, return_value=response) as post:
+            reply = await client.execute(vacuum.VacuumCommand(room="балкон", mode="dry"))
+        post.assert_awaited_once_with(client.base_url + "/clean", json={"room": "балкон", "mode": "dry"})
         self.assertIn("балкон", reply)
 
 

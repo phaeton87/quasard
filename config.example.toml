@@ -27,6 +27,7 @@ cloud_connect_timeout_s = 2.0  # ожидание подключения к вн
 preload_local = false     # заранее загрузить GigaAM в фоне при облачном распознавании
 quick_questions = false   # разрешить быстрый локальный результат для справочных вопросов
 preview_questions = false # начать локальное распознавание в паузе, дождаться конца фразы
+compact_weights = false   # хранить точно представимые веса CPU v3_e2e_rnnt в FP16, вычислять в FP32
 local_model = "v3_e2e_rnnt"
 language = "ru"
 base_url = "http://127.0.0.1:8000/v1"

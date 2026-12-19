@@ -54,6 +54,7 @@ class AsrCfg:
     quick_questions: bool = False  # Быстрое локальное распознавание коротких вопросов
     preview_questions: bool = False  # Локальная подготовка вопроса во время паузы
     preload_local: bool = False
+    compact_weights: bool = False  # Только для GigaAM v3_e2e_rnnt на CPU
 
 
 @dataclass

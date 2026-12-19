@@ -326,14 +326,24 @@ class Recognizer:
             name = self.cfg.model if self.cfg.engine == "gigaam" else self.cfg.local_model
             device = self.cfg.device if self.cfg.device != "auto" else ("cuda" if torch.cuda.is_available() else "cpu")
             log.info("Загрузка GigaAM '%s' (device=%s)...", name, device)
-            self._model = gigaam.load_model(name, device=device)
-            try:
-                self._transcribe_gigaam(np.zeros(ASR_RATE, dtype=np.float32))
-            except Exception:
-                self._model = None
-                raise
-            self._local_ready = True
-            log.info("GigaAM загружен")
+            compact = self.cfg.compact_weights and device == "cpu" and name == "v3_e2e_rnnt"
+            for pack in ((True, False) if compact else (False,)):
+                self._model = gigaam.load_model(name, device=device)
+                try:
+                    saved = 0
+                    if pack:
+                        from .asr_weights import compact_encoder
+                        saved = compact_encoder(self._model)
+                    self._transcribe_gigaam(np.zeros(ASR_RATE, dtype=np.float32))
+                except Exception as exc:
+                    self._model = None
+                    if not pack:
+                        raise
+                    log.warning("GigaAM: сбой упаковки или прогрева (%s), загружаю обычные веса", type(exc).__name__)
+                    continue
+                self._local_ready = True
+                log.info("GigaAM загружен, экономия на хранении весов %.1f МиБ", saved / 2**20)
+                return
 
     def _transcribe_gigaam(self, pcm: np.ndarray) -> str:
         import torch
