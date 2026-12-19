@@ -5,6 +5,7 @@ import re
 from dataclasses import dataclass
 
 from .phrases import normal, strip_wake_word
+from .spoken_time import media_move
 
 
 @dataclass(frozen=True)
@@ -179,6 +180,13 @@ def match(text: str, active: bool = False) -> Command | None:
                 r"\?|…|\.{2,}|[-−–]\s*\d|\d\s*[-−–]\s*\d", text):
             return Command("clarify")
         return video
+    # An explicit song never acts on the screen. A bare replay needs an active TV.
+    if active or explicit or re.search(r"\b(?:фильма|сериала)\b", n):
+        if move := media_move(text):
+            if move.target == "music":
+                return None
+            if move.target == "video" or active:
+                return Command("seek", kind="current", value=move.seconds)
     # Selectors do not depend on the position of the series title.
     request = re.fullmatch(r"(включи|поставь|запусти|найди|поищи|покажи|хочу посмотреть|давай посмотрим) (.+)", n)
     wish = re.fullmatch(r"хочу (.+)", n) if request is None else None

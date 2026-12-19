@@ -1,11 +1,13 @@
 import tempfile
+import time
+from types import SimpleNamespace
 import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock
 
 from alice_server import intents
 from alice_server.config import MusicCfg
-from alice_server.music import Session, TrackInfo
+from alice_server.music import GET_NEXT, Session, TrackInfo
 from alice_server.music_zgpd import Music
 from alice_server.uniproxy import UniproxySession
 
@@ -18,6 +20,73 @@ class MusicTransportTests(unittest.IsolatedAsyncioTestCase):
         self.track = TrackInfo("42", "Трек", "Исполнитель", 200000, "")
         self.session = Session("list", "Плейлист", queue=[self.track], pos=0)
         self.music.sessions["speaker"] = self.session
+
+    def playing(self):
+        session = UniproxySession.__new__(UniproxySession)
+        session.device_id = "speaker"
+        session.svc = SimpleNamespace(music=self.music)
+        self.music._token = "fake"
+        self.music.stream_url = AsyncMock(return_value=("http://localhost/track", 320))
+        session._note_player_state({"PlayerState": "Playing", "CurrentlyPlaying": {"StreamId": "42"},
+                                    "OffsetMs": 47123, "DurationMs": 200000})
+        return session
+
+    async def test_media_seek_keeps_playlist_and_exact_offset(self):
+        session = self.playing()
+        self.session.queue.append(TrackInfo("43", "Следующая", "Автор", 60000, ""))
+        for phrase, target in (("Повтори последние 15 секунд песни", 32123),
+                               ("Промотай песню на полминуты", 77123),
+                               ("Перемотай трек на минуту назад", 0), ("Начни песню сначала", 0)):
+            with self.subTest(phrase=phrase):
+                speech, actions, _ = await session._music_command("req", *intents.match_music(phrase))
+                self.assertEqual(speech, "")
+                self.assertEqual([a["name"] for a in actions], ["audio_play", GET_NEXT])
+                self.assertEqual(actions[0]["payload"]["stream"]["offset_ms"], target)
+                self.assertEqual(actions[0]["payload"]["stream"]["id"], "42")
+                self.assertEqual(self.session.pos, 0)
+                self.assertEqual(len(self.session.queue), 2)
+                self.assertIs(self.music.sessions["speaker"], self.session)
+
+    async def test_track_time_is_read_only_even_on_pause(self):
+        session = self.playing()
+        session._last_player_state["PlayerState"] = "Paused"
+        for phrase, want in (("Сколько осталось до конца песни?", "две минуты тридцать три секунды"),
+                             ("На какой минуте трека?", "сорок семь секунд")):
+            answer, actions, _ = await session._music_command("req", *intents.match_music(phrase))
+            self.assertIn(want, answer)
+            self.assertFalse(actions)
+        self.music.stream_url.assert_not_called()
+
+    async def test_media_seek_refuses_stale_unknown_or_paused(self):
+        for problem in ("changed", "stale", "paused", "stopped", "missing", "past-end", "radio", "negative"):
+            with self.subTest(problem=problem):
+                s = self.playing()
+                state = s._last_player_state
+                if problem in ("changed", "radio"):
+                    state["CurrentlyPlaying"]["StreamId"] = "99" if problem == "changed" else "radio:42"
+                if problem == "stale":
+                    s._last_player_state_at = time.time() - 90
+                if problem in ("paused", "stopped"):
+                    state["PlayerState"] = problem.capitalize()
+                if problem in ("missing", "past-end", "negative"):
+                    state["OffsetMs"] = {"missing": None, "past-end": 197000, "negative": -1}[problem]
+                speech, actions, _ = await s._music_command("req", "seek", "10")
+                self.assertTrue(speech)
+                self.assertFalse(actions)
+                self.music.stream_url.assert_not_called()
+
+    async def test_media_seek_discards_directive_after_change_during_lookup(self):
+        s = self.playing()
+
+        async def change(*args):
+            s._note_player_state({"PlayerState": "Playing", "CurrentlyPlaying": {"StreamId": "99"}})
+            return "http://localhost/old", 320
+
+        self.music.stream_url.side_effect = change
+        speech, actions, _ = await s._music_command("req", "seek", "10")
+        self.music.stream_url.assert_awaited_once()
+        self.assertIn("Не перематываю", speech)
+        self.assertFalse(actions)
 
     async def test_pause_keeps_track_and_queue(self):
         directives = await self.music.pause_directives("speaker", "request")

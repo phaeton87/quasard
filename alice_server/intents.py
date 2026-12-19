@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 
 from .protocol import client_action
 from .phrases import strip_wake_word
+from .spoken_time import length_timer, media_move
 
 _NUMS = {
     "ноль": 0, "один": 1, "одна": 1, "два": 2, "две": 2, "три": 3, "четыре": 4, "пять": 5,
@@ -159,7 +160,7 @@ def route(text: str, timezone: str = "Europe/Moscow") -> IntentResult | None:
     action, query = m
     if action == "queue":
         return IntentResult(text="Вопрос об очереди обрабатывается голосовым слоем.", kind="queue")
-    if action in ("wave", "search", "next", "prev", "pause", "resume", "what", "like", "dislike", "enqueue"):
+    if action in ("wave", "search", "next", "prev", "pause", "resume", "what", "like", "dislike", "enqueue", "seek", "position", "remaining"):
         reply = "Музыкальная команда колонке: " + action + ((" «" + query + "»") if query else "")
         return IntentResult(text=reply + ". Её запускает колонка голосом — панель плеером не управляет.", kind="music")
     return None
@@ -239,6 +240,18 @@ def match_music(text: str) -> tuple[str, str] | None:
     t = _norm(strip_wake_word(strip_wake_word(text)))
     if not t:
         return None
+    if length_timer(text):
+        return None
+    if move := media_move(text):
+        if move.target == "music":
+            return "seek", str(move.seconds)
+        return None
+    if re.fullmatch(r"(?:скажи )?(?:сколько (?:еще |времени )?(?:осталось )?до конца (?:этой песни|этого трека|песни|трека)|"
+                    r"через сколько закончится (?:песня|трек)|сколько еще (?:будет )?играть (?:песне|треку))", t):
+        return "remaining", ""
+    if re.fullmatch(r"(?:скажи )?(?:на какой (?:мы )?(?:минуте|секунде) (?:песни|трека)|"
+                    r"сколько (?:уже )?(?:играет|прошло с начала) (?:эта песня|этот трек|песни|трека))", t):
+        return "position", ""
     # «мне нравится», «эта песня мне не нравится»… — короткая фраза-оценка, а не вопрос («что тебе нравится?»)
     words = t.split()
     is_rating = len(words) <= 6 and words[0] not in ("что", "кто", "почему", "как", "какая", "какой", "какие") \

@@ -3,6 +3,8 @@ from dataclasses import dataclass
 import re
 
 from .phrases import normal
+from .spoken_requests import spoken_control
+from .spoken_time import length_timer, timer_request
 
 
 @dataclass(frozen=True)
@@ -201,7 +203,8 @@ def _device_cancel(phrase: str) -> bool:
     if not suffix:
         return False
     from . import lotok, vacuum
-    command = phrase[:suffix.start()]
+    prefix = phrase[:suffix.start()]
+    command = spoken_control(prefix) or prefix
     if lotok.match(command) or re.fullmatch(r"(?:включи|выключи) (?:телевизор|тв)", command):
         return True
     robot = vacuum.match(command)
@@ -215,12 +218,17 @@ _CHANGE = re.compile(r"^(?:(?:ты |а )?(?:можешь |не могла бы �
                      r"добавь|запиши в (?:список покупок|покупки)|включи(?:шь)?|выключи|вруби|запусти)\b")
 
 
-def interpret_voice(text: str) -> VoiceIntent:
+def interpret_voice(text: str, *, dictating: bool = False) -> VoiceIntent:
     if not re.search(r'[«»"]', text) and re.fullmatch(
             r"не переключай [а-я]{3,12}|"
             r"(?:пожалуйста )?не (?:переключай|меняй|пропускай|выключай|останавливай|приглушай|убавляй) "
             r"(?:эту |этот )?(?:музыку|песню|трек|звук|громкость)(?: пожалуйста)?", normal(text)):
         return VoiceIntent(text, declined=True)
+    if not dictating:
+        if request := timer_request(text) or spoken_control(text):
+            return VoiceIntent(request)
+        if length_timer(text):
+            return VoiceIntent(text, declined=True)
     intent = _interpret(_conversational(text.strip()))
     phrase = normal(intent.text).removesuffix(" пожалуйста")
     if not re.search(r'[«»"“”]', text) and _device_cancel(phrase):

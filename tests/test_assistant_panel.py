@@ -268,6 +268,20 @@ class PanelTests(unittest.IsolatedAsyncioTestCase):
         data = (await self.client.get("/assistant/data")).json()
         self.assertEqual(data["history"], [])
 
+    async def test_spoken_length_does_not_turn_into_music_search(self):
+        await self.pair()
+        self.a.svc.cfg.memory.enabled = False
+        for phrase, seconds in (("Поставь пятиминутный таймер", 300), ("Маякни через полминуты", 30)):
+            with self.subTest(phrase=phrase):
+                previous = {j["id"] for j in self.a.store.jobs(self.device())}
+                start = time.time()
+                r = await self.client.post("/assistant/ask", json={"text": phrase})
+                self.assertEqual(r.status_code, 200)
+                self.assertFalse(r.json()["spoken"])
+                new = [j for j in self.a.store.jobs(self.device()) if j["id"] not in previous]
+                self.assertEqual([j["kind"] for j in new], ["timer"])
+                self.assertAlmostEqual(new[0]["due"] - start, seconds, delta=2)
+
     async def test_diag_requires_login_and_returns_safe_structure(self):
         self.assertEqual((await self.client.get("/assistant/diag")).status_code, 401)
         await self.pair()

@@ -7,6 +7,20 @@ from .phrases import normal
 from .voice_intent import VoiceIntent
 
 
+def local_transcript(text: str) -> str:
+    """Narrow GigaAM confusions, before command parsing. Never edit a title or a longer sentence."""
+    if re.fullmatch(r"роботы на зарядку[.!]?", text, re.I):
+        return "Робота на зарядку"
+    if re.fullmatch(r"фильм «продолжай» с того же места[.!]?", text, re.I):
+        return "Фильм продолжай с того же места"
+    if re.match(r"засей ", text, re.I):
+        from .spoken_time import timer_request
+        candidate = "Засеки" + text[5:]
+        if timer_request(candidate):
+            return candidate
+    return text
+
+
 def media_reply(text: str, *, players: bool = False) -> str:
     """Resolve one explicit choice. Player controls list music first, title choices video first."""
     if re.search(r"[«»\"]", text):

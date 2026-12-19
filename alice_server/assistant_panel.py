@@ -1034,8 +1034,13 @@ def router(assistant):
         text = phrases.strip_wake_word(text).strip()
         if not text:
             raise HTTPException(422, "Нужен вопрос до 1000 символов")
-        routed = intents.route(text, assistant.tz)
+        # Resolve spoken timer lengths before a generic «поставь ...» music search.
+        from .spoken_time import timer_request
         _ctx_now = assistant.store.context(device)
+        dictating = _ctx_now.get("dialog") == device and _ctx_now.get("pending") in ("note_text", "schedule_label")
+        if not dictating:
+            text = timer_request(text) or text
+        routed = intents.route(text, assistant.tz)
         _media_reply = None
         if _ctx_now.get("pending") in ("media_choice", "emby_episode") and voice_intent.media_cancel(text):
             _media_reply = await assistant.handle(device, text, dialog=device)
@@ -1070,7 +1075,7 @@ def router(assistant):
             web = False
             can_plan = False
         else:
-            verdict = voice_intent.interpret_voice(text)
+            verdict = voice_intent.interpret_voice(text, dictating=dictating)
             if verdict.declined or verdict.multiple_actions:
                 reply = intents.IntentResult(text=(
                     "Хорошо, ничего не меняю." if verdict.declined

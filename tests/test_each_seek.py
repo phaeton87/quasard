@@ -194,6 +194,17 @@ class CurrentFilm(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(self.posts)
             self.assertTrue(self.state["IsPaused"])
 
+    async def test_replay_seconds_uses_only_the_current_movie(self):
+        for phrase, target in (("Повтори последние двадцать секунд фильма", 1180),
+                               ("Пропусти полторы минуты", 1270),
+                               ("Верни на полминуты назад", 1240)):
+            await self.say(phrase)
+            self.assertEqual(self.posts, [target * emby.TICKS])
+            self.posts.clear()
+        self.item = {}
+        await self.say("Повтори последние пятнадцать секунд фильма")
+        self.assertEqual(self.posts, [])
+
     async def test_no_seek_no_selection(self):
         for phrase in ("Не начинай фильм сначала", "Не перематывай фильм", "Начни фильм сначала?",
                        "Отмотай фильм на три четыре минуты", "Отмотай фильм на минуту вперед",

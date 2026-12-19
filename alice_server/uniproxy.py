@@ -38,9 +38,11 @@ from .config import Config
 from .llm import Dialog
 from .music_zgpd import Music, TrackInfo, say_track
 from .tts import Synthesizer
-from .voice_repairs import media_reply, timer_reply
+from .voice_repairs import local_transcript, media_reply, timer_reply
 from .voice_intent import interpret_voice, media_cancel, unhandled_device_request
 from .phrases import strip_wake_word
+from .spoken_requests import next_room
+from .spoken_time import media_move
 
 _CONVERSATION_NOTICE_S = 3.0
 log = logging.getLogger("uniproxy")
@@ -553,7 +555,7 @@ class UniproxySession:
 
     def _clear_offers(self, cancel=False) -> None:
         self._media_domain_offer = self._player_offer = self._song_offer = None
-        self._timer_offer = self._track_offer = None
+        self._timer_offer = self._track_offer = self._cleaning_offer = None
         self._command_offer = self._command_turn = self._search_offer = None
         assistant = getattr(getattr(self, "svc", None), "assistant", None)
         if not assistant:
@@ -773,6 +775,9 @@ class UniproxySession:
             text = ""
         text = _strip_wake_word(text)
         assistant = getattr(self.svc, "assistant", None)
+        if text and stats.get("backend") == "gigaam" and not (
+                assistant and assistant.store.context(self.device_id).get("pending")):
+            text = local_transcript(text)
         if text:
             self._last_female = await asyncio.to_thread(_speaker_female, pcm)
             if assistant and isinstance(self.svc.recognizer, Recognizer):
@@ -860,6 +865,52 @@ class UniproxySession:
 
     # ------------------------------------------------------------ музыка
 
+    async def _track_time(self, request_id, action, query):
+        """Use the current stream only. Preserve the list and position in the queue."""
+        from .assistant_time import say_duration
+
+        music = self.svc.music
+        session = music.sessions.get(self.device_id)
+        track = session.current if session else None
+
+        def snapshot():
+            state = getattr(self, "_last_player_state", {}) or {}
+            age = time.time() - getattr(self, "_last_player_state_at", 0)
+            stream = str((state.get("CurrentlyPlaying") or {}).get("StreamId") or "")
+            if (not track or not stream.isdigit() or track.id != stream or not 0 <= age <= 25
+                    or music.sessions.get(self.device_id) is not session or session.current is not track
+                    or state.get("PlayerState") not in ("Playing", "Paused")):
+                return None
+            return state
+
+        state = snapshot()
+        if not state:
+            return "Не могу подтвердить текущий трек.", [], None
+        try:
+            offset = int(state.get("OffsetMs"))
+            length = int(state.get("DurationMs") or track.duration_ms)
+        except (ValueError, TypeError, OverflowError):
+            offset, length = -1, 0
+        if not 0 <= offset < length:
+            return "У меня нет точной позиции песни.", [], None
+        if action == "remaining":
+            return "До конца песни осталось " + say_duration((length - offset) / 1000) + ".", [], None
+        if action == "position":
+            elapsed = say_duration(offset / 1000) if offset else "меньше секунды"
+            return "С начала песни прошло " + elapsed + ".", [], None
+        if state["PlayerState"] != "Playing":
+            return "Песня на паузе. Сначала продолжи музыку.", [], None
+        delta = int(query)
+        target = max(0, offset + delta * 1000) if delta else 0
+        if target >= length:
+            return "Это уже за концом песни.", [], None
+        directives = await music.play_directives(self.device_id, request_id, track, offset_ms=target)
+        # Fetching the stream URL can yield while the player switches tracks.
+        latest = snapshot()
+        if not latest or latest["PlayerState"] != "Playing":
+            return "Плеер уже сменил состояние. Не перематываю.", [], None
+        return "", directives, None
+
     async def _music_command(self, request_id: str, action: str,
                              query: str | TrackInfo) -> tuple[str, list[dict], tuple | None]:
         """Голосовая музыкальная команда -> (что сказать, директивы, данные подтверждения запуска)."""
@@ -881,6 +932,8 @@ class UniproxySession:
                 log.exception("Ошибка очереди (ЗГПД)")
                 return "Не получилось поставить трек следующим.", [], None
         try:
+            if action in ("seek", "position", "remaining"):
+                return await self._track_time(request_id, action, query)
             if action == "what":
                 # Ответ — только по свежей телеметрии реального плеера этой станции;
                 # очередь сервера — оптимистичная запись (принятый запрос не запуска).
@@ -1033,7 +1086,7 @@ class UniproxySession:
         if assistant:
             assistant.store.set_setting(self.device_id, "last_domain", "music")
         speech, directives, attempt = await self._music_command(request_id, *music_cmd)
-        if tv and music_cmd[0] not in ("what", "like", "dislike", "enqueue", "queue"):
+        if tv and music_cmd[0] not in ("what", "like", "dislike", "enqueue", "queue", "position", "remaining", "seek"):
             tv.target(self.device_id, False)
         if attempt is not None and directives:
             # музыка уходит сразу, «Включила» — только после доказанного запуска
@@ -1095,6 +1148,8 @@ class UniproxySession:
         # A proposal belongs to one turn on this connection only. A newer
         # input or cancellation also invalidates a prediction still in flight.
         turn = self._command_turn = object()
+        cleaning = getattr(self, "_cleaning_offer", None)
+        self._cleaning_offer = None
         search = getattr(self, "_search_offer", None)
         if search and not (search[0] == self.session_id and time.monotonic() < search[1]):
             self._search_offer = None
@@ -1109,10 +1164,12 @@ class UniproxySession:
                 await self._speak_sentences(ref, request_id, seq, _aiter([notification.text] if notification.text else []), [], False)
                 return
         text = strip_wake_word(text)
+        store = getattr(assistant, "store", None)
+        ctx = store.context(self.device_id) if store else {}
         # GigaAM can spell the standalone command in Latin letters. Never
         # substitute inside a title, question or dictated sentence.
         if re.fullmatch(r"stop[.!]?", text.strip(), re.I) and not (
-                assistant and assistant.store.context(self.device_id).get("pending") in ("note_text", "schedule_label")):
+                ctx.get("pending") in ("note_text", "schedule_label")):
             text = "Стоп"
         # Handle explicit silence before questions, player routing and free chat.
         # Bare «стоп» still controls playback outside a conversation.
@@ -1140,6 +1197,9 @@ class UniproxySession:
         songs = take_offer("_song_offer")
         track_offer = take_offer("_track_offer")
         media_offer = bool(title or player or songs or track_offer)
+        if (cleaning and not (media_offer or timer or offer) and cleaning[0] == self.session_id
+                and time.monotonic() < cleaning[1] and assistant and not ctx.get("pending")):
+            text = next_room(text, cleaning[2]) or text
         if offer and not (media_offer or timer):
             session, expires, source_event, plan = offer
             yes = re.fullmatch(r"(?:да|подтверждаю|да[ ,]+(?:выполни|давай))[.!]?", text.strip(), re.I)
@@ -1191,14 +1251,25 @@ class UniproxySession:
                 prompt = "Музыку или телевизор?" if player else "Что включить: фильм или музыку?"
                 await self._speak_sentences(ref, request_id, seq, _aiter([prompt]), [], False, force_listen=True)
                 return
-            if player:
+            if player and player[2] == "seek":
+                if domain == "music":
+                    current = (getattr(self, "_last_player_state", {}).get("CurrentlyPlaying") or {})
+                    if not self._playing_now() or str(current.get("StreamId") or "") != player[4]:
+                        await self._speak_sentences(ref, request_id, seq,
+                            _aiter(["Трек уже сменился или остановлен. Не перематываю."]), [], False)
+                        return
+                    return await self._answer_music(ref, request_id, seq, ("seek", str(player[3])))
+                if domain == "video":
+                    direction = "назад" if player[3] < 0 else "вперед"
+                    text = f"перемотай фильм на {abs(player[3])} секунд {direction}"
+            elif player:
                 if domain == "video":
                     text = {"pause": "пауза на телевизоре", "resume": "продолжи на телевизоре",
                             "next": "дальше на телевизоре", "back": "назад на телевизоре"}.get(
                                 player[2], "продолжи на телевизоре")
                 elif domain == "music":
                     text = {"pause": "останови музыку", "resume": "продолжи музыку",
-                            "next": "музыку дальше", "prev": "предыдущий трек"}.get(
+                            "next": "музыку дальше", "back": "предыдущий трек", "prev": "предыдущий трек"}.get(
                                 player[2], "продолжи музыку")
             elif domain == "video":
                 text = f"включи видео {title[2]}"
@@ -1209,7 +1280,10 @@ class UniproxySession:
             await self._speak_sentences(ref, request_id, seq,
                 _aiter(["На какое время поставить таймер?"]), [], listen_on_question=False, force_listen=True)
             return
-        interpreted = timer_reply(interpret_voice(text), bool(timer))
+        # A dictated note can itself contain a command. Keep the original phrasing
+        # until the assistant decides whether it is an answer or a new request.
+        dictating = ctx.get("pending") in ("note_text", "schedule_label") and ctx.get("dialog") == self.session_id
+        interpreted = timer_reply(interpret_voice(text, dictating=dictating), bool(timer))
         if interpreted is None:
             self._clear_offers()
             self._timer_offer = (self.session_id, time.monotonic() + 60)
@@ -1222,7 +1296,7 @@ class UniproxySession:
         text = interpreted.text
         if question and "?" not in text and assistant and (
                 re.search(r"\bтаймер\w*\b", text, re.I)
-                or assistant.store.context(self.device_id).get("pending") == "timer_choice"):
+                or ctx.get("pending") == "timer_choice"):
             text += "?"
         if interpreted.declined or interpreted.multiple_actions:
             self._clear_offers()
@@ -1325,6 +1399,8 @@ class UniproxySession:
                 assistant.store.set_setting(self.device_id, "last_domain", "vacuum")
             speech = await self.svc.vacuum.execute(vacuum_command)
             if assistant and self.svc.vacuum.last_ok and vacuum_command.action == "clean":
+                if (turn is self._command_turn and vacuum_command.room not in (None, "все")):
+                    self._cleaning_offer = (self.session_id, time.monotonic() + 60, vacuum_command.mode)
                 # последняя успешная команда — подсказка для «а теперь помой», «отправь его…»
                 assistant.store.set_setting(self.device_id, "vacuum_last",
                                             {"room": vacuum_command.room, "mode": vacuum_command.mode, "ts": time.time()})
@@ -1348,6 +1424,15 @@ class UniproxySession:
                     _aiter(["Что продолжить? Скажи, например, «продолжи музыку»."]),
                     [], listen_on_question=False, force_listen=True)
                 return
+        # A relative jump without a named player can address either stream.
+        if not track_command and self._playing_now() and (move := media_move(text)) and not move.target:
+            stream = str((self._last_player_state.get("CurrentlyPlaying") or {}).get("StreamId") or "")
+            if tv_active:
+                self._player_offer = (self.session_id, time.monotonic() + 25, "seek", move.seconds, stream)
+                await self._speak_sentences(ref, request_id, seq,
+                    _aiter(["Что перемотать, музыку или фильм?"]), [], False, force_listen=True)
+                return
+            return await self._answer_music(ref, request_id, seq, ("seek", str(move.seconds)))
         tv_command = track_command or emby.match(text, active=tv_active)
         # Emby also recognizes a bare "что играет" when a screen is active.
         # Explicit video questions never match the music status intent.
