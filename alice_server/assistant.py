@@ -983,8 +983,10 @@ class Assistant:
         if dictated := DICTATED_REMINDER.fullmatch(text.strip()):
             return self._dictated_reminder(device, dictated, dialog, event)
         from . import torrmon
-        if not self.ringing.get(device) and (intent := torrmon.parse(text)):
-            return Reply(await torrmon.request(*intent))
+        if not self.ringing.get(device):
+            response = await torrmon.dialogue(device, text)
+            if response is not None:
+                return Reply(response)
         # Ответ на уточнение сезона/серии разбираем до медиа-фоллоуа: он перехватывает
         # «N сезон, M серия» как вопрос о сериале без контекста.
         from .emby_commands import (availability_question, season_catalog_question,
