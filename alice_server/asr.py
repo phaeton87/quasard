@@ -1,4 +1,4 @@
-"""Распознавание речи (облако Gemini или локальный GigaAM) и детектор конца фразы (Silero VAD).
+"""Распознавание речи (локальный GigaAM или совместимый HTTP-сервер) и детектор конца фразы (Silero VAD).
 
 Настоящий uniproxy сам решает, когда пользователь договорил: шлёт ASR.Result c
 endOfUtt=true и закрывает входной поток. Станция до этого продолжает слать микрофон,
@@ -148,6 +148,30 @@ class EndpointDetector:
     def duration_ms(self) -> int:
         return max(0, len(self._flags) - self._start_window) * self._win * 1000 // ASR_RATE
 
+    def _last_voice(self) -> int | None:
+        if not self.speech_started:
+            return None
+        hints = self._quiet.hints if self._quiet else ()
+        for index in range(len(self._flags) - 1, self._start_window - 1, -1):
+            if self._flags[index] or (hints and hints[index - self._start_window]):
+                return index
+        return None
+
+    def trailing_quiet_ms(self) -> int | None:
+        """Длительность тишины по разметке звука, без сетевой задержки."""
+        last = self._last_voice()
+        if last is not None:
+            return (len(self._flags) - last - 1) * self._win * 1000 // ASR_RATE
+        return None
+
+    def pause_marker(self) -> tuple[int, int] | None:
+        """Граница уверенной речи с учётом тихих слогов. Не завершает запись."""
+        last = self._last_voice()
+        if last is not None and self.duration_ms < self.cfg.max_utterance_ms:
+            if (len(self._flags) - last - 1) * self._win * 1000 >= 320 * ASR_RATE:
+                return self._start_window, last
+        return None
+
     def is_end(self) -> bool:
         ms_per = self._win * 1000 / ASR_RATE
         if self.duration_ms >= self.cfg.max_utterance_ms:
@@ -226,8 +250,7 @@ class EndpointDetector:
 # ---------------------------------------------------------------- ASR
 
 class Recognizer:
-    """engine: gigaam (по умолчанию) | openai (внешний /v1/audio/transcriptions)
-    | google (Gemini-транскрипция; при сбое — локальный GigaAM)."""
+    """GigaAM локально либо совместимый /audio/transcriptions с локальным резервом."""
 
     def __init__(self, cfg: AsrCfg, state_dir: str | None = None) -> None:
         self.cfg = cfg
@@ -239,7 +262,7 @@ class Recognizer:
         self._cloud_down_until = 0.0
         self._cloud_429s = 0
         self._cloud_slow = 0
-        self._state_path = os.path.join(state_dir, "asr_cloud.json") if state_dir else None
+        self._state_path = os.path.join(state_dir, "asr_cloud.json") if state_dir and cfg.engine == "openai" else None
         self._load_cloud_state()
 
     def _load_cloud_state(self) -> None:
@@ -274,7 +297,7 @@ class Recognizer:
 
     def load(self) -> None:
         _get_silero()
-        if self.cfg.engine in ("openai", "google") and not self.cfg.preload_local:
+        if self.cfg.engine == "openai" and not self.cfg.preload_local:
             return
         self._ensure_gigaam()
 
@@ -311,34 +334,6 @@ class Recognizer:
         self._ensure_gigaam()
         return self._transcribe_gigaam(pcm[: 24 * ASR_RATE])  # .transcribe GigaAM — до 25 с
 
-    def _transcribe_google(self, pcm: np.ndarray) -> str:
-        import base64
-
-        import httpx
-
-        buf = io.BytesIO()
-        with wave.open(buf, "wb") as w:
-            w.setnchannels(1)
-            w.setsampwidth(2)
-            w.setframerate(ASR_RATE)
-            w.writeframes((np.clip(pcm, -1, 1) * 32767).astype(np.int16).tobytes())
-        prompt = "Транскрибируй речь дословно. Ответь только транскрипцией, без пояснений и перевода."
-        if _is_russian(self.cfg.language):
-            prompt += (" Основной язык записи — русский. Пиши русскую речь кириллицей, сохрани иностранные названия."
-                       " Не подставляй слова, если их не слышно.")
-        body = {"contents": [{"role": "user", "parts": [
-            {"inlineData": {"mime_type": "audio/wav", "data": base64.b64encode(buf.getvalue()).decode()}},
-            {"text": prompt},
-        ]}]}
-        url = self.cfg.base_url.rstrip("/") + f"/models/{self.cfg.model}:generateContent"
-        r = httpx.post(url, headers={"x-goog-api-key": self.cfg.api_key}, json=body,
-                       timeout=httpx.Timeout(self.cfg.cloud_timeout_s,
-                                             connect=min(self.cfg.cloud_timeout_s, self.cfg.cloud_connect_timeout_s)))
-        r.raise_for_status()
-        text = "".join(p.get("text", "") for c in r.json().get("candidates", [])
-                       for p in c.get("content", {}).get("parts", []))
-        return text.strip()
-
     def _transcribe_openai(self, pcm: np.ndarray) -> str:
         import httpx
 
@@ -353,7 +348,8 @@ class Recognizer:
             headers={"Authorization": f"Bearer {self.cfg.api_key}"},
             files={"file": ("speech.wav", buf.getvalue(), "audio/wav")},
             data={"model": self.cfg.model, "language": self.cfg.language},
-            timeout=60,
+            timeout=httpx.Timeout(self.cfg.cloud_timeout_s,
+                                  connect=min(self.cfg.cloud_timeout_s, self.cfg.cloud_connect_timeout_s)),
         )
         r.raise_for_status()
         return r.json().get("text", "").strip()
@@ -378,23 +374,26 @@ class Recognizer:
         return {"local_ready": self._local_ready, "last": self.last_decode,
                 "cooldown_s": max(0, int(self._cloud_down_until - time.monotonic()))}
 
-    def _result(self, start, backend, text):
+    def _result(self, start, backend, text, *, prepared=False):
         # Do not keep audio, text or device identifiers in diagnostics.
-        self.last_decode = {"backend": backend, "ms": round((time.monotonic() - start) * 1000),
-                            "recognized": bool(text)}
+        stats = {"backend": backend, "ms": round((time.monotonic() - start) * 1000),
+                 "recognized": bool(text)}
+        if prepared:
+            stats["prepared"] = True
+        self.last_decode = stats
         return text
 
-    def _google_text(self, pcm):
+    def _remote_text(self, pcm):
         # Отмена ожидания в asyncio не останавливает синхронный HTTP-запрос.
         # Запоздавший результат не должен менять паузу после более нового вызова.
-        self._google_attempt = attempt = object()
+        self._remote_attempt = attempt = object()
         try:
-            text = self._transcribe_google(pcm)
+            text = self._transcribe_openai(pcm)
         except Exception as exc:
-            if self._google_attempt is attempt:
+            if self._remote_attempt is attempt:
                 self._note_cloud_failure(exc)
             return ""
-        if self._google_attempt is attempt:
+        if self._remote_attempt is attempt:
             self._cloud_429s = 0
             self._cloud_slow = 0
             self._cloud_down_until = 0.0
@@ -409,13 +408,9 @@ class Recognizer:
             return ""
         pcm = self._normalize(pcm)
         engine = self.cfg.engine
-        if engine == "google" and time.monotonic() >= self._cloud_down_until:
-            if text := self._google_text(pcm):
+        if engine == "openai" and time.monotonic() >= self._cloud_down_until:
+            if text := self._remote_text(pcm):
                 return self._result(start, engine, text)
-        elif engine == "openai":
-            if text := _usable_transcript(self._transcribe_openai(pcm), self.cfg.language):
-                return self._result(start, engine, text)
-            log.info("Внешнее ASR: непригодная транскрипция, пробую GigaAM на этой записи")
         try:
             local = _usable_transcript(self._transcribe_local(pcm), self.cfg.language)
         except Exception:
@@ -438,27 +433,56 @@ class Recognizer:
         log.warning("Облачное ASR: %s — локальный резерв GigaAM на %d с",
                     "429" if status == 429 else type(exc).__name__, wait)
 
-    async def transcribe(self, pcm: np.ndarray) -> str:
+    def can_prepare(self) -> bool:
+        return (self.cfg.quick_questions and self.cfg.preview_questions and self.cfg.engine in ("openai", "gigaam")
+                and self._local_ready and _is_russian(self.cfg.language) and not self._lock.locked())
+
+    async def prepare_question(self, pcm: np.ndarray) -> str:
+        """Одно локальное чтение в паузе, без облака, действий и изменений диагностики."""
+        try:
+            text = await asyncio.to_thread(self.local_variant, pcm)
+        except Exception as exc:
+            log.debug("Предварительное распознавание пропущено (%s)", type(exc).__name__)
+            return ""
+        return text if _quick_question(text) else ""
+
+    async def transcribe(self, pcm: np.ndarray, *, prepared: asyncio.Task[str] | None = None) -> str:
         start = time.monotonic()
-        if not (self.cfg.quick_questions and self.cfg.engine == "google" and self._local_ready
-                and _is_russian(self.cfg.language) and start >= self._cloud_down_until
-                and ASR_RATE // 2 <= pcm.size <= 7 * ASR_RATE):
+        if not (self.cfg.quick_questions and self.cfg.engine in ("openai", "gigaam") and self._local_ready
+                and _is_russian(self.cfg.language) and ASR_RATE // 2 <= pcm.size <= 7 * ASR_RATE):
             return await asyncio.to_thread(self.transcribe_sync, pcm)
 
-        # Только финальная запись. Обе модели получают один и тот же звук.
-        # Для команд сохраняем приоритет облака и обычный резерв при сбое.
+        if prepared is not None and (not self.cfg.preview_questions or prepared.cancelled()):
+            prepared = None
+        offline = self.cfg.engine == "gigaam" or start < self._cloud_down_until
+        if prepared is not None and (prepared.done() or offline):
+            if text := await prepared:
+                return self._result(start, "gigaam", text, prepared=True)
+            # Для команды или сомнительного текста всегда нужна полная запись.
+            return await asyncio.to_thread(self.transcribe_sync, pcm)
+        if offline:
+            return await asyncio.to_thread(self.transcribe_sync, pcm)
+
         audio = self._normalize(pcm)
-        cloud = asyncio.create_task(asyncio.to_thread(self._google_text, audio))
-        local = asyncio.create_task(asyncio.to_thread(self._transcribe_local, audio))
+        cloud = asyncio.create_task(asyncio.to_thread(self._remote_text, audio))
+        local = prepared or asyncio.create_task(asyncio.to_thread(self._transcribe_local, audio))
         try:
             done, _ = await asyncio.wait((cloud, local), return_when=asyncio.FIRST_COMPLETED)
             if cloud not in done and not local.exception():
-                text = _usable_transcript(local.result(), self.cfg.language)
-                if _quick_question(text):
-                    return self._result(start, "gigaam", text)
+                if prepared is not None:
+                    if text := local.result():
+                        return self._result(start, "gigaam", text, prepared=True)
+                else:
+                    text = _usable_transcript(local.result(), self.cfg.language)
+                    if _quick_question(text):
+                        return self._result(start, "gigaam", text)
             if text := await cloud:
-                return self._result(start, "google", text)
+                return self._result(start, "openai", text)
             try:
+                if prepared is not None:
+                    if text := await prepared:
+                        return self._result(start, "gigaam", text, prepared=True)
+                    local = asyncio.create_task(asyncio.to_thread(self._transcribe_local, audio))
                 return self._result(start, "gigaam", _usable_transcript(await local, self.cfg.language))
             except Exception:
                 self._result(start, "gigaam", "")
@@ -472,6 +496,13 @@ class Recognizer:
 def _quick_question(text: str) -> bool:
     """Узкие формы справочных вопросов. Не ускоряем диктовку, действия и составные фразы."""
     phrase = text.lower().replace("ё", "е").strip(" ?.!")
+    if re.fullmatch(
+        r"(?:который (?:сейчас )?час|сколько (?:сейчас )?врем(?:я|ени)|"
+        r"какое (?:сегодня )?число|какая (?:сегодня )?дата|какой сегодня день(?: недели)?|"
+        r"какая (?:сейчас |сегодня |завтра )?погода(?: сейчас| сегодня| завтра| на завтра)?|"
+        r"(?:привет[!,.]? +)?как (?:у тебя )?дела(?: сегодня)?|привет|доброе утро|добрый (?:день|вечер))", phrase
+    ):
+        return True
     if phrase.startswith("кто написал "):
         phrase = re.sub(r'«([а-я -]+)»$', r"\1", phrase)
     if not re.fullmatch(r"[а-я -]{6,100}", phrase):
