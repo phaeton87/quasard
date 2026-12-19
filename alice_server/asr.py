@@ -327,6 +327,18 @@ class Recognizer:
             device = self.cfg.device if self.cfg.device != "auto" else ("cuda" if torch.cuda.is_available() else "cpu")
             log.info("Загрузка GigaAM '%s' (device=%s)...", name, device)
             compact = self.cfg.compact_weights and device == "cpu" and name == "v3_e2e_rnnt"
+            if compact and self.cfg.direct_weights:
+                try:
+                    from .asr_weights import load_direct
+                    self._model, saved = load_direct()
+                    self._transcribe_gigaam(np.zeros(ASR_RATE, dtype=np.float32))
+                except Exception as exc:
+                    self._model = None
+                    log.warning("GigaAM: прямое чтение недоступно (%s), штатная загрузка", type(exc).__name__)
+                else:
+                    self._local_ready = True
+                    log.info("GigaAM загружен, экономия на хранении весов %.1f МиБ, mmap", saved / 2**20)
+                    return
             for pack in ((True, False) if compact else (False,)):
                 self._model = gigaam.load_model(name, device=device)
                 try:

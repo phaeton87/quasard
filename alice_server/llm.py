@@ -24,6 +24,7 @@ from zoneinfo import ZoneInfo
 import httpx
 
 from .config import ROOT, LlmCfg
+from . import qwen_warmup
 
 log = logging.getLogger("llm")
 
@@ -142,7 +143,7 @@ class Dialog:
         connect = 3.0 if cfg.fallback_base_url else 30.0
         self._client = httpx.AsyncClient(timeout=httpx.Timeout(cfg.timeout_s, connect=min(connect, cfg.timeout_s)))
         self._extra_ok = True  # сервер принимает доп. поля (reasoning и т.п.)
-        self._prompt_mtime: float | None = None
+        self._prompt_mtime: tuple | None = None
         self._prompt_text = ""
         self._primary_retry_at = 0.0
         self._warmed = None
@@ -169,8 +170,11 @@ class Dialog:
         if not path.is_absolute():
             path = ROOT / path
         try:
-            mtime = path.stat().st_mtime
+            info = path.stat()
+            mtime = (info.st_mtime_ns, info.st_ctime_ns, info.st_ino)
         except OSError:
+            self._prompt_mtime = None
+            self._prompt_text = ""
             return self.cfg.system_prompt
         if mtime != self._prompt_mtime:
             self._prompt_text = path.read_text(encoding="utf-8-sig").strip()
@@ -201,8 +205,10 @@ class Dialog:
         return self._system_prompt() + _DIALOG_RULES + _LOCAL_RULES + "\n" + day
 
     def _generation(self, dt):
-        return (self._prompt_mtime, _qwen_pids(), dt.date(), self.cfg.fallback_base_url,
-                self.cfg.fallback_model, self.cfg.semantic_commands, self.cfg.plan_base_url, self.cfg.plan_model)
+        pids = _qwen_pids()
+        return ((self._prompt_mtime, self.cfg.system_prompt, self.tz), pids, dt.date().isoformat(), self.cfg.fallback_base_url,
+                self.cfg.fallback_model, self.cfg.semantic_commands, self.cfg.plan_base_url, self.cfg.plan_model,
+                self.cfg.temperature, qwen_warmup.identity(pids))
 
     async def warm_local(self):
         """Прогреть только локальные инструкции, без истории и запросов пользователей."""
@@ -211,7 +217,8 @@ class Dialog:
         dt = datetime.now(ZoneInfo(self.tz))
         system = self._local_system(dt)
         generation = self._generation(dt)
-        if self._warmed == generation:
+        known = generation[1] and (not self.cfg.reuse_warmup or generation[-1])
+        if known and self._warmed == generation:
             return
         self._warmed = None
         self._warming = True
@@ -220,11 +227,25 @@ class Dialog:
             # После недоступного JSON-ответа повторяем только подготовку
             # команды. Без PID нельзя доказать, что прежний процесс жив.
             dialog_key = (generation, system)
-            prompts = [] if generation[1] and self._warm_dialog_key == dialog_key else [(system, False)]
+            prompts = [] if known and self._warm_dialog_key == dialog_key else [(system, False)]
             if (self.cfg.semantic_commands and self.cfg.plan_model == self.cfg.fallback_model
                     and self.cfg.plan_base_url.rstrip("/") == self.cfg.fallback_base_url.rstrip("/")):
                 from .command_plan import _PROMPT
                 prompts.append((_PROMPT, True))
+            # A new bridge may inherit a successful warmup, never a partial one.
+            reuse = self.cfg.reuse_warmup and self.cfg.fallback_base_url.rstrip("/") == qwen_warmup.LOCAL
+            before = None
+            if reuse and known and prompts and not prompts[0][1]:
+                key = ("v1", generation, prompts)
+                before = await asyncio.to_thread(qwen_warmup.snapshot, self.cfg.fallback_model)
+                if (qwen_warmup.matches(key, before, len(prompts))
+                        and self._local_system(dt) == system and self._generation(datetime.now(ZoneInfo(self.tz))) == generation):
+                    self._warmed = generation
+                    self._warm_dialog_key = None
+                    log.info("Подтверждён прогрев локальной модели без генерации, шаблонов %d", len(prompts))
+                    return
+            if reuse:
+                qwen_warmup.discard()
             for prompt, json_mode in prompts:
                 messages = [{"role": "system", "content": prompt}, {"role": "user", "content": "Привет"}]
                 # Strata отдаёт JSON только целиком. Для обычного прогрева достаточно одного токена.
@@ -236,6 +257,12 @@ class Dialog:
                         raise ValueError("unexpected warmup response")
                     if not json_mode:
                         self._warm_dialog_key = dialog_key
+            if before:
+                after = await asyncio.to_thread(qwen_warmup.snapshot, self.cfg.fallback_model)
+                if self._local_system(dt) != system or self._generation(datetime.now(ZoneInfo(self.tz))) != generation:
+                    self._warm_dialog_key = None
+                    return
+                qwen_warmup.save(key, before, after, len(prompts))
             self._warmed = generation
             self._warm_dialog_key = None
             log.info("Локальная резервная модель прогрета, шаблонов %d", len(prompts))

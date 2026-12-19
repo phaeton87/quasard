@@ -54,6 +54,7 @@ class AsrCfg:
     quick_questions: bool = False  # Быстрое локальное распознавание коротких вопросов
     preview_questions: bool = False  # Локальная подготовка вопроса во время паузы
     preload_local: bool = False
+    direct_weights: bool = False  # Прямое чтение проверенных весов из локального файла
     compact_weights: bool = False  # Только для GigaAM v3_e2e_rnnt на CPU
 
 
@@ -84,6 +85,7 @@ class LlmCfg:
     fallback_api_key: str = ""
     # Прогрев постоянных инструкций и кэш локальной резервной модели.
     preload_fallback: bool = False
+    reuse_warmup: bool = False  # Повторно использовать только подтверждённый локальный прогрев
     local_race_ms: int = 0  # Задержка до параллельного запуска локального резерва. 0 — ждать основную.
     # Локальная модель типизированных планов подбора Emby (Ollama на том же сервере).
     # Ответ строго проверяется по закрытому списку действий — см. emby_plan.py.

@@ -1,5 +1,6 @@
 """Compare compact and ordinary GigaAM on synthetic audio, without a running bridge."""
 
+import argparse
 from pathlib import Path
 from statistics import median
 import sys
@@ -42,6 +43,9 @@ def read(rec, pcm):
 
 
 def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--direct", action="store_true", help="Compare compact loading with the verified mmap path")
+    args = parser.parse_args()
     cache = Path.home() / ".cache/gigaam"
     if not all((cache / f"v3_e2e_rnnt{s}").is_file() for s in (".ckpt", "_tokenizer.model")):
         raise RuntimeError("Local GigaAM v3_e2e_rnnt required")
@@ -49,12 +53,21 @@ def main():
     samples += [np.zeros(ASR_RATE // 2, dtype=np.float32),
                 np.random.default_rng(730).normal(0, .01, 24000).astype(np.float32),
                 np.resize(np.concatenate(samples), 24 * ASR_RATE)]
-    models = [Recognizer(AsrCfg(device="cpu", compact_weights=value)) for value in (False, True)]
+    models = [Recognizer(AsrCfg(device="cpu", compact_weights=args.direct or value,
+                                direct_weights=args.direct and value)) for value in (False, True)]
     sizes = []
     for rec in models:
         rec.load()
         sizes.append(sum(t.numel() * t.element_size() for t in rec._model.state_dict().values()))
-    if sizes[0] <= sizes[1]:
+    if args.direct:
+        from alice_server.asr_weights import _LoadedWeights
+        if sizes[0] != sizes[1] or not any(isinstance(m, _LoadedWeights) for m in models[1]._model.encoder.modules()):
+            raise RuntimeError("Direct weight loading missing or incomplete")
+        first, second = (r._model.state_dict() for r in models)
+        if first.keys() != second.keys() or any(not torch.equal(first[k].contiguous().view(torch.uint8),
+                                                               second[k].contiguous().view(torch.uint8)) for k in first):
+            raise RuntimeError("Direct weight values changed")
+    elif sizes[0] <= sizes[1]:
         raise RuntimeError("Compact model did not reduce weight storage")
     timings = []
     for i, pcm in enumerate(samples):
