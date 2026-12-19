@@ -39,7 +39,7 @@ allowed_suffix = {".py", ".js", ".html", ".svg", ".png", ".webp", ".md", ".java"
                   ".ps1", ".service", ".timer", ".desc", ".onnx", ".css"}
 safe_names = {".gitignore", "requirements.txt", "home/requirements.txt",
               "tests/spoken_examples.txt", "config.example.toml", "ruff.toml",
-              "alice_server/assets/SILERO_VAD_LICENSE", "downloads/version.json"}
+              "alice_server/assets/SILERO_VAD_LICENSE", "android/res/layout/layout_chat.xml", "downloads/version.json"}
 
 
 def mirrorable(p):

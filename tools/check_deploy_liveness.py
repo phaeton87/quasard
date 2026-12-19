@@ -120,7 +120,7 @@ def mirrorable_path(p):
                                ".ps1", ".service", ".timer", ".desc", ".onnx", ".css"}
             or s in {".gitignore", "requirements.txt", "home/requirements.txt",
                      "tests/spoken_examples.txt", "config.example.toml", "ruff.toml",
-                     "alice_server/assets/SILERO_VAD_LICENSE", "downloads/version.json"})
+                     "alice_server/assets/SILERO_VAD_LICENSE", "android/res/layout/layout_chat.xml", "downloads/version.json"})
 
 
 def inventories_diverge_inner(prod, valid):

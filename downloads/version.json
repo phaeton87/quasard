@@ -1,6 +1,6 @@
 {
-  "version_code": 49,
-  "version_name": "3.46",
-  "apk_url": "https://kolonka.ssh24.ru/downloads/archive/kolonka-3.46.apk",
-  "notes": "В разделе «Ещё → Справка» появились подсказки для разговора и музыки. Узнайте, как прервать ответ, приглушить звук и переключить трек."
+  "version_code": 50,
+  "version_name": "3.47",
+  "apk_url": "https://kolonka.ssh24.ru/downloads/archive/kolonka-3.47.apk",
+  "notes": "В чате ответ появляется по мере генерации. Его можно остановить и сохранить на экране уже полученный текст. Уровень рассуждений DeepSeek Flash общий с веб-чатом."
 }

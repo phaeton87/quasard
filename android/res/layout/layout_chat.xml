@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" android:layout_width="match_parent"
+    android:layout_height="match_parent" android:orientation="vertical" android:paddingBottom="8dp">
+    <FrameLayout android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1">
+        <ScrollView android:id="@+id/chatScroll" android:layout_width="match_parent"
+            android:layout_height="match_parent" android:fillViewport="true">
+            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:orientation="vertical" android:paddingTop="20dp">
+                <TextView style="@style/H1" android:layout_width="match_parent" android:layout_height="wrap_content"
+                    android:text="Разговор" />
+                <TextView android:id="@+id/chatHint" style="@style/H2" android:layout_width="match_parent"
+                    android:layout_height="wrap_content" android:gravity="center" android:paddingTop="20dp"
+                    android:drawableTop="@drawable/station_mini" android:drawablePadding="12dp"
+                    android:accessibilityHeading="false" android:text="О чём спросить колонку?" />
+                <LinearLayout android:id="@+id/chatList" android:layout_width="match_parent"
+                    android:layout_height="wrap_content" android:layout_weight="1" android:orientation="vertical"
+                    android:paddingTop="6dp" android:paddingBottom="12dp" />
+                <ru.kolonka.panel.AdaptiveRow android:layout_width="match_parent" android:layout_height="wrap_content"
+                    android:gravity="center_vertical" android:layout_marginBottom="8dp">
+                    <Button android:id="@+id/chatExamples" style="@style/BtnTiny" android:layout_width="wrap_content"
+                        android:layout_height="wrap_content" android:text="Примеры" android:contentDescription="Примеры команд" />
+                    <CheckBox android:id="@+id/chatSay" android:layout_width="0dp" android:layout_weight="1"
+                        android:layout_height="wrap_content" android:layout_marginStart="8dp" android:minHeight="48dp"
+                        android:text="Ответ вслух"
+                        android:textColor="@color/text" android:textSize="15sp" android:buttonTint="@color/accent" />
+                </ru.kolonka.panel.AdaptiveRow>
+                <Button android:id="@+id/chatEffort" style="@style/BtnTiny"
+                    android:layout_width="match_parent" android:layout_height="wrap_content"
+                    android:layout_marginBottom="8dp" android:visibility="gone"
+                    android:gravity="start|center_vertical" android:drawableEnd="@drawable/ic_fold"
+                    android:drawablePadding="6dp" />
+            </LinearLayout>
+        </ScrollView>
+        <Button android:id="@+id/chatJump" style="@style/IconButton" android:layout_gravity="end|bottom"
+            android:background="@drawable/btn_primary" android:drawableTop="@drawable/ic_latest"
+            android:layout_marginBottom="8dp" android:contentDescription="К последним репликам" android:visibility="gone" />
+    </FrameLayout>
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:orientation="horizontal" android:baselineAligned="false" android:gravity="center_vertical">
+        <EditText android:id="@+id/chatInput" style="@style/Input" android:layout_width="0dp"
+            android:layout_height="wrap_content" android:layout_weight="1" android:hint="Сообщение"
+            android:contentDescription="Сообщение, вопрос или команда" android:singleLine="true"
+            android:maxLength="1000" android:imeOptions="actionSend" />
+        <Button android:id="@+id/chatStop" style="@style/BtnTiny"
+            android:layout_width="wrap_content" android:layout_height="wrap_content"
+            android:layout_marginStart="8dp" android:visibility="gone" android:text="Не ждать"
+            android:textColor="@color/danger" android:background="@drawable/btn_danger" />
+        <Button android:id="@+id/chatSend" style="@style/IconButton" android:background="@drawable/btn_primary"
+            android:layout_marginStart="8dp" android:drawableTop="@drawable/ic_send" android:contentDescription="Спросить" />
+    </LinearLayout>
+</LinearLayout>
