@@ -37,3 +37,71 @@ class DialogueTests(unittest.IsolatedAsyncioTestCase):
     def test_scenarios(self):
         self.assertEqual(parse("Включи следующую серию и выключи телевизор после неё"), ("next-after", ""))
         self.assertEqual(parse("Скачай фильм Дюна и сообщи, когда можно смотреть"), ("movie-wait", "дюна"))
+
+
+class CinemaTests(unittest.IsolatedAsyncioTestCase):
+    def test_shortcuts(self):
+        for text, intent, term in [
+            ("Что у меня сегодня вышло и уже можно смотреть?", "ready-today", ""),
+            ("Почему нет следующей серии Клиники?", "missing", "Клиника"),
+            ("Какие сериалы я начал и не досмотрел?", "unfinished", ""),
+            ("Напомни вечером посмотреть последнюю серию", "later-series", "evening:"),
+            ("Напомни завтра посмотреть последнюю серию Клиники", "later-series", "tomorrow:Клиника"),
+            ("Напомни на выходных посмотреть последнюю серию", "later-series", "weekend:"),
+            ("Найди этот сериал в другой озвучке", "other-audio", ""),
+            ("Какие ещё озвучки есть у Клиники?", "other-audio", "Клиника"),
+            ("Что можно посмотреть за полчаса?", "fits", "30"),
+            ("Что я могу посмотреть за сорок пять минут?", "fits", "45"),
+            ("Что можно посмотреть за час?", "fits", "60"),
+        ]:
+            with self.subTest(text=text):
+                self.assertEqual(parse(text), (intent, term))
+
+    def test_target_episode(self):
+        import json
+        for text, expected in [
+            ("Скачай третью серию второго сезона и сообщи, когда будет готова", [2, 3, "", ""]),
+            ("Скачай третью серию второго сезона Клиники в озвучке Лостфильм и сообщи когда будет готова", [2, 3, "Клиника", "LostFilm"]),
+            ("Загрузи 4 серию 10 сезона сериала Восемь дней и скажи когда можно смотреть", [10, 4, "восемь дней", ""]),
+            ("Скачай двадцать первую серию второго сезона в озвучке HDRezka и сообщи, когда она будет готова.", [2, 21, "", "hdrezka"]),
+        ]:
+            with self.subTest(text=text):
+                intent, term = parse(text)
+                self.assertEqual(intent, "episode-wait")
+                self.assertEqual(json.loads(term), expected)
+                self.assertLessEqual(len(term), 150)
+
+    async def test_dialogue_no_side_effects_for_unrelated_text(self):
+        from unittest.mock import patch, AsyncMock
+        from alice_server import torrmon
+        with patch.object(torrmon, "request", new_callable=AsyncMock, return_value="Готово") as send:
+            for text in ("Запиши заметку что можно посмотреть за полчаса", "Напомни вечером посмотреть прогноз",
+                         "Скачай серию", "Скачай любую серию второго сезона и сообщи когда будет готова",
+                         "Не скачивай третью серию второго сезона", "Поменяй озвучку", "Какие сериалы я смотрел?"):
+                self.assertIsNone(await torrmon.dialogue("test", text))
+            send.assert_not_awaited()
+            self.assertEqual(await torrmon.dialogue("test", "Почему нет следующей серии Клиники?"), "Готово")
+            send.assert_awaited_once_with("missing", "Клиника")
+
+    async def test_assistant_routes_before_calendar_and_emby(self):
+        import tempfile
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock, patch
+        from alice_server.assistant import Assistant
+        from alice_server.config import Config
+        from alice_server import torrmon
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(torrmon, "request", new_callable=AsyncMock,
+                                                                 return_value="Ответ TorrMon") as send:
+            cfg = Config()
+            cfg.server.data_dir = tmp
+            assistant = Assistant(SimpleNamespace(cfg=cfg, connections={}, dialog=SimpleNamespace(reset=lambda d: None)))
+            try:
+                for query in ("Скачай третью серию второго сезона и сообщи, когда будет готова",
+                              "Напомни вечером посмотреть последнюю серию", "Почему нет следующей серии Клиники?",
+                              "Найди этот сериал в другой озвучке"):
+                    reply = await assistant.handle("test", query)
+                    self.assertEqual(reply.text, "Ответ TorrMon")
+                    send.assert_awaited_with(*parse(query))
+            finally:
+                await assistant.close()
