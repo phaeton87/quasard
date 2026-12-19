@@ -626,7 +626,19 @@ h2 .icon{color:var(--ink);width:1em;height:1em;vertical-align:-.1em;margin-right
 .content>.card:not(.scenario-page,.records-page){max-width:850px;width:100%;margin-inline:auto}
 .content>.card:where(.scenario-page,.records-page),.more-page .more-heading,.timers-page .timers-heading{border:none;box-shadow:none;background:transparent;padding:0}
 .chat{padding:clamp(15px,2.4vw,32px);width:100%;max-width:860px;margin-inline:auto;gap:15px}
-.chat-heading{padding:0 0 16px}
+.chat-heading{padding:0 0 16px;flex-wrap:wrap}
+.chat-effort{display:flex;align-items:center;gap:10px;margin-left:auto;color:var(--text-dim);font-size:.9rem;font-weight:600}
+.chat-effort select{min-height:44px;padding:8px 10px;font-size:1rem;font-weight:500;cursor:pointer}
+.chat-effort select:disabled{cursor:wait;opacity:.72}
+@media(max-width:660px){
+  .chat-effort{display:grid;gap:3px;font-size:.81rem}
+}
+@media(max-width:510px){
+  .chat-heading:has(.chat-effort) .chat-product{display:none}
+}
+@media(max-width:365px){
+  .chat-heading .chat-effort{width:100%;display:flex;justify-content:space-between}
+}
 .chat-heading h2{letter-spacing:-.04em}
 .chat-heading .muted{font-size:.95rem}
 .chat .chat-log{overscroll-behavior:contain;min-height:clamp(135px,39dvh,475px);max-height:53dvh;gap:14px;padding-block:12px}
@@ -771,6 +783,6 @@ h2 .icon{color:var(--ink);width:1em;height:1em;vertical-align:-.1em;margin-right
 <body>
 <div id="app"></div>
 <script src="/assistant/static/vue.global.prod.js?v=3.15.0"></script>
-<script src="/assistant/static/panel_app.js?v=3.47.0"></script>
+<script src="/assistant/static/panel_app.js?v=3.48.0"></script>
 </body>
 </html>

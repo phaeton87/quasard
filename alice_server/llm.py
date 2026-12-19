@@ -15,6 +15,7 @@ import secrets
 import time
 from collections.abc import AsyncIterator
 from contextlib import aclosing
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -28,6 +29,23 @@ log = logging.getLogger("llm")
 
 OPENCODE_BASE = "https://opencode.ai/inference/go/openai/v1"
 DEEPSEEK_FLASH = "deepseek-v4.1-flash"
+# Chat Completions counts hidden reasoning and the visible answer in the same limit.
+_FLASH_BUDGETS = {"low": 4096, "high": 8192, "max": 16384}
+FLASH_EFFORTS = ("none", *_FLASH_BUDGETS)
+FLASH_FIRST_PHRASE_S = 300  # httpx still limits idle streams separately.
+
+
+def supports_flash_reasoning(cfg: LlmCfg) -> bool:
+    return cfg.model == DEEPSEEK_FLASH and cfg.base_url.rstrip("/") == OPENCODE_BASE
+
+
+@dataclass
+class PanelTurn:
+    """Per-request preference and actual responder. Never read shared diagnostics for a chat reply."""
+    effort: str = "none"
+    source: str = ""
+
+
 
 _MD_RE = re.compile(r"[*_#`>|]+")
 _WEEKDAYS = ("понедельник", "вторник", "среда", "четверг", "пятница", "суббота", "воскресенье")
@@ -282,7 +300,7 @@ class Dialog:
         self._last[key] = time.time()
 
     async def _tokens(self, messages: list[dict], fallback: bool = False, max_tokens: int | None = None, json_mode: bool = False,
-                      *, session_id: str | None = None) -> AsyncIterator[str]:
+                      *, session_id: str | None = None, effort: str = "none") -> AsyncIterator[str]:
         body: dict = {
             "model": self.cfg.model,
             "messages": messages,
@@ -294,7 +312,13 @@ class Dialog:
         if go:
             if not self.cfg.api_key:
                 raise RuntimeError("Не настроен ключ OpenCode Go")
-            body["thinking"] = {"type": "disabled"}
+            if effort != "none" and not json_mode and supports_flash_reasoning(self.cfg):
+                body["thinking"] = {"type": "enabled"}
+                body["reasoning_effort"] = effort
+                body["max_tokens"] = max(body["max_tokens"], _FLASH_BUDGETS[effort])
+                body.pop("temperature")
+            else:
+                body["thinking"] = {"type": "disabled"}
         elif self._extra_ok and not fallback:
             body.update(self.cfg.extra_body)
         if fallback:
@@ -339,11 +363,13 @@ class Dialog:
                 if delta.get("content"):  # reasoning_content и т.п. пропускаем
                     yield delta["content"]
 
-    async def _phrases(self, messages, fallback, session_id=None) -> AsyncIterator[str]:
+    async def _phrases(self, messages, fallback, session_id=None, *, effort="none") -> AsyncIterator[str]:
         quick = self._local_cache() and (fallback or self.cfg.local_race_ms > 0)
         splitter = SentenceSplitter(first_min=3 if quick else 12, quick_start=quick)
         state, pending = "start", ""
         opts = {"session_id": session_id} if session_id and not fallback else {}
+        if effort != "none" and not fallback:
+            opts["effort"] = effort
         async with aclosing(self._tokens(messages, fallback=fallback, **opts)) as tokens:
             async for tok in tokens:
                 if state != "normal":
@@ -368,21 +394,27 @@ class Dialog:
             if phrase := clean_for_speech(part):
                 yield phrase
 
-    async def _reply(self, messages, session_id=None):
+    async def _reply(self, messages, session_id=None, *, effort="none"):
         """Выбираем первую готовую фразу. После неё отдаём только её поток."""
         cfg = self.cfg
         reserve = bool(cfg.fallback_base_url)
-        offline = reserve and time.monotonic() < self._primary_retry_at
-        race = (not offline and self._local_cache() and cfg.local_race_ms > 0
+        # An explicit panel choice must get a chance to finish reasoning.
+        # Keep the voice race and its circuit breaker independent of this request.
+        thinking = effort != "none"
+        offline = not thinking and reserve and time.monotonic() < self._primary_retry_at
+        race = (not thinking and not offline and self._local_cache() and cfg.local_race_ms > 0
                 and cfg.base_url.rstrip("/") != cfg.fallback_base_url.rstrip("/"))
         streams = {}
         pending = {}
         started = {}
 
         async def first(source):
-            it = self._phrases(messages(source), source, session_id)
+            it = self._phrases(messages(source), source, session_id, effort=effort)
             streams[source] = it
-            async with asyncio.timeout(cfg.fallback_first_token_timeout if source else cfg.first_token_timeout):
+            timeout = cfg.fallback_first_token_timeout if source else cfg.first_token_timeout
+            if thinking and not source:
+                timeout = FLASH_FIRST_PHRASE_S
+            async with asyncio.timeout(timeout):
                 return await anext(it)
 
         def launch(source):
@@ -412,9 +444,12 @@ class Dialog:
                     phrase = pending.pop(source).result()
                 except Exception as exc:
                     if not source and reserve:
-                        log.warning("Основная LLM недоступна (%s), резервная на %g секунд",
-                                    type(exc).__name__, cfg.fallback_window_s)
-                        self._primary_retry_at = time.monotonic() + cfg.fallback_window_s
+                        if thinking:
+                            log.warning("DeepSeek Flash не ответил (%s), резерв для этого вопроса", type(exc).__name__)
+                        else:
+                            log.warning("Основная LLM недоступна (%s), резервная на %g секунд",
+                                        type(exc).__name__, cfg.fallback_window_s)
+                            self._primary_retry_at = time.monotonic() + cfg.fallback_window_s
                         if True not in started:
                             launch(True)
                     if pending:
@@ -434,8 +469,12 @@ class Dialog:
             for it in streams.values():
                 await it.aclose()
 
-    async def stream(self, key: str, text: str, speaker: str | None = None) -> AsyncIterator[str]:
+    async def stream(self, key: str, text: str, speaker: str | None = None, *,
+                     panel: PanelTurn | None = None) -> AsyncIterator[str]:
         """Отдаёт фразы ответа по мере генерации (уже очищенные для озвучки)."""
+        effort = panel.effort if panel and supports_flash_reasoning(self.cfg) else "none"
+        if effort not in FLASH_EFFORTS:
+            raise ValueError("Неизвестный уровень рассуждений")
         if self.cfg.base_url == "echo":  # отладка без LLM
             for s in (f"Вы сказали: {text}", "Это тестовый ответ."):
                 yield s
@@ -470,7 +509,7 @@ class Dialog:
         def messages(fallback):
             return self._messages(key, text, extra, memory, speaker, cached=fallback and self._local_cache())
 
-        async with aclosing(self._reply(messages, self._go_session(key))) as reply:
+        async with aclosing(self._reply(messages, self._go_session(key), effort=effort)) as reply:
             async for fallback, phrase in reply:
                 if not full:
                     now = time.monotonic()
@@ -479,6 +518,8 @@ class Dialog:
                         name = "Qwen4"
                     elif not fallback and self.cfg.model == DEEPSEEK_FLASH:
                         name = "DeepSeek Flash"
+                    if panel is not None:
+                        panel.source = name
                     self._last_answer = {"source": name, "ms": round((now - t0) * 1000)}
                     log.info("LLM первая фраза через %.2fs (контекст %.2fs, генерация %.2fs, резерв %s)",
                              now - t0, started - t0, now - started, fallback)

@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock, patch
 import httpx
 
 from alice_server.config import LlmCfg
-from alice_server.llm import DEEPSEEK_FLASH, OPENCODE_BASE, Dialog
+from alice_server.llm import DEEPSEEK_FLASH, OPENCODE_BASE, Dialog, PanelTurn
 
 
 def sse(model, text):
@@ -65,6 +65,65 @@ class FlashTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(stats["source"], "DeepSeek Flash")
         self.assertGreaterEqual(stats["ms"], 0)
         self.assertNotIn("Италии", str(stats))
+
+    async def test_selected_effort_waits_for_final_content_without_local_race(self):
+        self.cfg.local_race_ms = 1
+        self.cfg.first_token_timeout = 0.001
+        self.cfg.max_tokens = 400
+
+        async def route(request):
+            if request.url.host != "127.0.0.1":
+                await asyncio.sleep(.025)
+            return self.route(request)
+
+        await self.dialog._client.aclose()
+        self.dialog._client = httpx.AsyncClient(transport=httpx.MockTransport(route))
+        limits = []
+        for level in ("low", "high", "max"):
+            turn = PanelTurn(level)
+            answer = " ".join([p async for p in self.dialog.stream("acc:one", "Вопрос", panel=turn)])
+            self.assertEqual((answer, turn.source), ("Столица Италии — Рим.", "DeepSeek Flash"))
+            req = json.loads(self.requests[-1].content)
+            self.assertEqual(req["thinking"], {"type": "enabled"})
+            self.assertEqual(req["reasoning_effort"], level)
+            self.assertNotIn("temperature", req)
+            self.assertGreater(req["max_tokens"], self.cfg.max_tokens)
+            limits.append(req["max_tokens"])
+        self.assertEqual(len(self.requests), 3)
+        self.assertEqual(limits, sorted(set(limits)))
+        self.assertNotIn("Не озвучивать", str(self.dialog._history))
+        self.assertEqual(self.cfg.max_tokens, 400)
+
+    async def test_panel_and_voice_in_parallel_keep_independent_settings(self):
+        async def ask(key, panel=None):
+            return [p async for p in self.dialog.stream(key, key, panel=panel)]
+
+        a, b = PanelTurn("low"), PanelTurn("max")
+        await asyncio.gather(ask("one", a), ask("two", b), ask("voice"))
+        bodies = [json.loads(req.content) for req in self.requests]
+        by_user = {body["messages"][-1]["content"]: body for body in bodies}
+        self.assertEqual(by_user["one"]["reasoning_effort"], "low")
+        self.assertEqual(by_user["two"]["reasoning_effort"], "max")
+        self.assertEqual(by_user["voice"]["thinking"]["type"], "disabled")
+        self.assertNotIn("reasoning_effort", by_user["voice"])
+        self.assertEqual(by_user["voice"]["max_tokens"], self.cfg.max_tokens)
+        self.assertEqual(len({req.headers["x-opencode-session"] for req in self.requests}), 3)
+
+    async def test_reasoning_failure_uses_clean_reserve_without_affecting_voice(self):
+        self.primary = lambda request: httpx.Response(429)
+        panel = PanelTurn("high")
+        parts = [part async for part in self.dialog.stream("acc:test", "Вопрос", panel=panel)]
+        self.assertEqual(parts, ["Ответ резерва."])
+        self.assertEqual(panel.source, "Qwen4")
+        self.assertEqual(self.dialog._primary_retry_at, 0)
+        req = json.loads(self.requests[-1].content)
+        self.assertNotIn("reasoning_effort", req)
+        self.assertNotIn("thinking", req)
+        self.assertFalse(req["think"])
+        self.assertEqual(req["max_tokens"], self.cfg.max_tokens)
+        self.primary = lambda request: sse(DEEPSEEK_FLASH, "Обычный ответ.")
+        self.assertEqual(await self.answer(), "Обычный ответ.")
+        self.assertEqual(json.loads(self.requests[-1].content)["thinking"]["type"], "disabled")
 
     async def test_quota_falls_back_without_sharing_credentials(self):
         self.primary = lambda request: httpx.Response(429, text="ignored body")

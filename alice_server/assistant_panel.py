@@ -18,9 +18,10 @@ from zoneinfo import ZoneInfo
 
 import httpx
 from fastapi import APIRouter, HTTPException, Request, Response
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 
 from . import agenda, assistant_calendar, command_plan, intents, maintenance, phrases, voice_intent, webtools
+from .llm import FLASH_EFFORTS, FLASH_FIRST_PHRASE_S, PanelTurn, supports_flash_reasoning
 from .scenario_parse import parse as parse_scenario
 
 _URL_RE = re.compile(r"https?://\S+")
@@ -283,6 +284,25 @@ def _station_queue(assistant, device):
     return session._queue_preview()
 
 
+async def _waiting_json(produce, interval=15):
+    """Keep the proxy connection alive without streaming private reasoning.
+
+    Leading whitespace is legal JSON. Stop the upstream task when the browser
+    aborts the response, including clients that leave while Flash is thinking.
+    """
+    task = asyncio.create_task(produce())
+    try:
+        while not task.done():
+            done, _ = await asyncio.wait({task}, timeout=interval)
+            if done:
+                break
+            yield b" "
+        yield json.dumps(task.result(), ensure_ascii=False).encode()
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
 def router(assistant):
     api = APIRouter(prefix="/assistant")
     attempts = {}
@@ -321,6 +341,12 @@ def router(assistant):
             if origin and urlparse(origin).netloc != request.headers.get("host"):
                 raise HTTPException(403, "Запрос с другого сайта")
         return device
+
+    def chat_effort(account):
+        if not supports_flash_reasoning(assistant.svc.cfg.llm):
+            return None
+        value = assistant.store.setting(account, "chat_reasoning", "none")
+        return value if value in FLASH_EFFORTS else "none"
 
     def settings_device(device):
         """Колонка и панель должны читать одни и те же настройки дома: ключ — станция,
@@ -566,6 +592,8 @@ def router(assistant):
         sd = settings_device(device)
         keys = ("notifications", "dnd", "private", "verbosity", "scene_away", "scene_sleep", "scene_cinema")
         settings = {key: assistant.store.setting(sd, key, None) for key in keys}
+        if (effort := chat_effort(device)) is not None:
+            settings["chat_reasoning"] = effort
         settings["calendar_connected"] = bool(assistant.store.setting(sd, "calendar_ics", ""))
         jobs = assistant.store.jobs(device, statuses=("active", "paused", "ringing", "notifying", "failed", "executing"))
         plans = []
@@ -819,10 +847,15 @@ def router(assistant):
 
     @api.post("/settings")
     async def settings(request: Request):
-        device = settings_device(identity(request))
+        account = identity(request)
         data = await request.json()
+        if "chat_reasoning" in data and (data["chat_reasoning"] not in FLASH_EFFORTS or chat_effort(account) is None):
+            raise HTTPException(422, "Недоступный уровень рассуждений DeepSeek Flash")
+        device = settings_device(account)
         for key, value in data.items():
-            if key in ("notifications", "private") and type(value) is bool:
+            if key == "chat_reasoning":
+                assistant.store.set_setting(account, key, value)
+            elif key in ("notifications", "private") and type(value) is bool:
                 assistant.store.set_setting(device, key, value)
                 if key == "private" and value:
                     assistant.store.forget_history(device)
@@ -1028,6 +1061,12 @@ def router(assistant):
         """Чат с помощником из панели: те же интенты и диалог, что у колонки."""
         device = identity(request)
         data = await request.json()
+        saved = chat_effort(device)
+        # Only clients explicitly sending the web selector may opt in.
+        # Saved preferences must never slow down voice or other clients.
+        effort = data.get("reasoning_effort", "none") if saved is not None else None
+        if "reasoning_effort" in data and effort not in FLASH_EFFORTS:
+            raise HTTPException(422, "Недоступный уровень рассуждений DeepSeek Flash")
         text = str(data.get("text", "")).strip()
         if not text or len(text) > 1000:
             raise HTTPException(422, "Нужен вопрос до 1000 символов")
@@ -1112,7 +1151,6 @@ def router(assistant):
                     suggestion = f"Можно сказать колонке «{plan.command}»."
                 else:
                     reply = await assistant.handle(device, plan.command, dialog=device)
-        degraded = False
         if suggestion:
             answer = suggestion
         elif reply is not None:
@@ -1126,21 +1164,40 @@ def router(assistant):
                 else:
                     answer = "Хорошо, молчу."
         else:
-            try:
-                collected = [part async for part in assistant.svc.dialog.stream(device, text)]
-                answer = " ".join(collected).strip()
-                if answer:
-                    assistant.store.set_setting(device, "last_domain", "conversation")
-            except (TimeoutError, httpx.HTTPError) as exc:
-                # Молчащая модель не должна становиться 500-й на панели: мягкий ответ и журнал.
-                log.warning("Диалог панели не ответил (%s), деградированный ответ", type(exc).__name__)
-                answer = "Модель сейчас молчит. Скажи ещё раз через минуту — я рядом."
-                degraded = True
-            except Exception:
-                log.exception("Диалог панели не ответил")
-                answer = "Модель сейчас молчит. Скажи ещё раз через минуту — я рядом."
-                degraded = True
-        return await finish_ask(request, data, device, text, answer, degraded)
+            async def respond():
+                return await chat_reply(request, data, device, text, effort)
+
+            if effort and effort != "none":
+                return StreamingResponse(_waiting_json(respond), media_type="application/json",
+                                         headers={"X-Accel-Buffering": "no", "Cache-Control": "no-store"})
+            return await respond()
+        return await finish_ask(request, data, device, text, answer, False)
+
+    async def chat_reply(request, data, device, text, effort):
+        turn = PanelTurn(effort) if effort is not None else None
+        options = {"panel": turn} if turn else {}
+        limit = FLASH_FIRST_PHRASE_S + 40 if effort and effort != "none" else None
+        degraded = False
+        try:
+            async with asyncio.timeout(limit):
+                collected = [part async for part in assistant.svc.dialog.stream(device, text, **options)]
+            answer = " ".join(collected).strip()
+            if answer:
+                assistant.store.set_setting(device, "last_domain", "conversation")
+        except (TimeoutError, httpx.HTTPError) as exc:
+            log.warning("Диалог панели не ответил (%s), деградированный ответ", type(exc).__name__)
+            answer = "Модель сейчас молчит. Скажи ещё раз через минуту — я рядом."
+            degraded = True
+        except Exception:
+            log.exception("Диалог панели не ответил")
+            answer = "Модель сейчас молчит. Скажи ещё раз через минуту — я рядом."
+            degraded = True
+        result = await finish_ask(request, data, device, text, answer, degraded)
+        if turn and turn.source and not degraded:
+            result["source"] = turn.source
+            if turn.source == "DeepSeek Flash":
+                result["reasoning_effort"] = turn.effort
+        return result
 
     async def finish_ask(request, data, device, text, answer, degraded):
         if not answer:

@@ -80,6 +80,60 @@ class PanelChatSession(unittest.TestCase):
         self.tab("Обновить сводку")
         week.wait_for(state="detached")
 
+    def test_flash_selection_reload_and_save_failure(self):
+        page = self.page
+        pref = {"chat_reasoning": "none"}
+        sent = []
+        self.tab("Чат")
+        self.assertEqual(page.locator(".chat-effort").count(), 0)
+        page.route("**/assistant/data", lambda route: route.fulfill(json={
+            "history": [], "items": [], "jobs": [], "settings": pref}))
+
+        def save(route):
+            pref.update(route.request.post_data_json)
+            route.fulfill(json={"ok": True})
+
+        def answer(route):
+            req = route.request.post_data_json
+            sent.append(req["reasoning_effort"])
+            route.fulfill(json={"source": "DeepSeek Flash", "reasoning_effort": sent[-1], "answer": "Текст ответа."})
+
+        page.route("**/assistant/settings", save)
+        page.route("**/assistant/ask", answer)
+        page.reload()
+        self.tab("Чат")
+        selector = page.get_by_role("combobox", name="Уровень рассуждений DeepSeek Flash")
+        self.assertEqual(selector.input_value(), "none")
+        self.assertEqual(selector.locator("option").all_text_contents(), ["Выключены", "Низкий", "Высокий", "Максимальный"])
+        for idx, level in enumerate(("low", "none", "high", "max")):
+            selector.select_option(level)
+            page.locator(".chat-effort select:enabled").wait_for()
+            self.assertEqual(pref["chat_reasoning"], level)
+            box = page.get_by_label("Вопрос или команда")
+            box.fill("Вопрос")
+            box.press("Enter")
+            page.locator(".bubble.assistant .bubble-text").nth(idx).wait_for()
+            self.assertEqual(sent[-1], level)
+        page.get_by_text("DeepSeek Flash · максимальный уровень").wait_for()
+        self.tab("Дом")
+        self.tab("Чат")
+        self.assertEqual(selector.input_value(), "max")
+        page.reload()
+        self.tab("Чат")
+        self.assertEqual(selector.input_value(), "max")
+        for width in (320, 360, 390, 768, 1280):
+            page.set_viewport_size({"width": width, "height": 820})
+            self.assertTrue(page.evaluate("document.documentElement.scrollWidth <= innerWidth"), width)
+            self.assertTrue(selector.evaluate("el => el.getBoundingClientRect().right <= innerWidth"), width)
+        page.route("**/assistant/settings", lambda route: route.fulfill(status=503, json={}), times=1)
+        selector.select_option("low")
+        page.get_by_text("Уровень не сохранён", exact=False).wait_for()
+        self.assertEqual(selector.input_value(), "max")
+        page.route("**/assistant/ask", lambda route: route.fulfill(json={"source": "Qwen4", "answer": "Резерв."}), times=1)
+        box.fill("Другой вопрос")
+        box.press("Enter")
+        page.get_by_text("Qwen4 · резерв").wait_for()
+
     def test_cancel_after_navigation_and_ignore_late_result(self):
         self.tab("Чат")
         page = self.page

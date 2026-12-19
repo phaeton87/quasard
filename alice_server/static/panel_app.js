@@ -2,7 +2,8 @@
    (планы, память, история, настройки, диагностика, о приложении). */
 const { createApp, reactive, ref, computed, watch, onMounted, onUnmounted, nextTick } = Vue;
 
-const PANEL_VERSION = "3.47.0";
+const PANEL_VERSION = "3.48.0";
+const FLASH_LEVELS = { none: "Выключены", low: "Низкий", high: "Высокий", max: "Максимальный" };
 
 function freshDrafts() {
   // Только в памяти текущей сессии. Переход на другой экран не отправляет форму.
@@ -36,6 +37,7 @@ const store = reactive({
   chatFocusDraft: false,
   chatFailure: null,
   chatSession: 0,
+  savingEffort: null,
   sayOut: localStorage.getItem("say_out") === "1",
   role: null,
   itemKind: "shopping",
@@ -79,6 +81,7 @@ function cancelAsk(silent = false) {
 function resetChatSession() {
   cancelAsk(true);
   store.chatSession++;
+  store.savingEffort = null;
   store.messages = [];
   store.chatDraft = "";
   store.chatFocusDraft = false;
@@ -166,6 +169,7 @@ function toast(text, isError) {
 // Observe open lists only. A foreground reload after a write always takes priority.
 let readGeneration = 0;
 let readingData = 0;
+let effortRevision = 0;
 function observeVisible(screens, refresh) {
   function sync() {
     if (store.paired && !document.hidden && screens.includes(store.screen)) refresh();
@@ -188,6 +192,7 @@ function canSync() {
 async function reload(background = false) {
   if (background && (readingData || !canSync())) return false;
   const generation = ++readGeneration;
+  const revision = effortRevision;
   readingData++;
   const hadSession = store.paired;
   const session = store.chatSession;
@@ -195,6 +200,10 @@ async function reload(background = false) {
     const snapshot = await api("data");
     if (session !== store.chatSession || generation !== readGeneration) return false;
     if (background && !canSync()) return false;
+    // A /data request started before the preference was saved can finish after it.
+    if (revision !== effortRevision && snapshot.settings && store.snapshot?.settings) {
+      snapshot.settings.chat_reasoning = store.snapshot.settings.chat_reasoning;
+    }
     store.snapshot = snapshot;
     store.paired = true;
     store.role = store.snapshot.role || null;
@@ -584,6 +593,31 @@ const homeView = {
 
 const chatView = {
   setup() {
+    const effort = computed(() => store.savingEffort ?? store.snapshot?.settings?.chat_reasoning);
+    async function changeEffort(event) {
+      const level = event.target.value;
+      const session = store.chatSession;
+      store.savingEffort = level;
+      try {
+        await api("settings", { chat_reasoning: level });
+        if (session !== store.chatSession) return;
+        effortRevision++;
+        store.snapshot.settings.chat_reasoning = level;
+      } catch (e) {
+        if (session === store.chatSession) toast("Уровень не сохранён. " + e.message, true);
+      } finally {
+        if (session === store.chatSession) store.savingEffort = null;
+      }
+    }
+    function responder(r) {
+      if (r.source === "DeepSeek Flash") {
+        const level = FLASH_LEVELS[r.reasoning_effort];
+        if (!level) return r.source;
+        const detail = r.reasoning_effort === "none" ? "без рассуждений" : level.toLowerCase() + " уровень";
+        return r.source + " · " + detail;
+      }
+      return r.source === "Qwen4" ? "Qwen4 · резерв" : r.source || "Колонка";
+    }
     const draft = computed({ get: () => store.chatDraft, set: (value) => { store.chatDraft = value; } });
     const input = ref(null);
     const log = ref(null);
@@ -643,7 +677,7 @@ const chatView = {
     }
     async function send(failure = null) {
       const text = (failure ? failure.text : draft.value).trim();
-      if (!text || store.askBusy) return;
+      if (!text || store.askBusy || store.savingEffort) return;
       if (failure && failure.uncertain &&
           !confirm("Ответ не получен. Команда могла выполниться. Проверил результат и хочешь отправить повторно?")) return;
       if (!failure) {
@@ -653,7 +687,7 @@ const chatView = {
       const session = store.chatSession;
       store.chatFailure = null;
       store.askBusy = true;
-      const ask = { ctrl: new AbortController(), sayOut: store.sayOut };
+      const ask = { ctrl: new AbortController(), sayOut: store.sayOut, effort: effort.value };
       activeAsk = ask;
       const start = performance.now();
       store.askElapsed = 0;
@@ -662,9 +696,11 @@ const chatView = {
       }, 1000);
       followLog(true);
       try {
-        const r = await api("ask", { text, say_out: ask.sayOut }, 120000, ask.ctrl);
+        const payload = { text, say_out: ask.sayOut, reasoning_effort: ask.effort };
+        const thinking = ask.effort && ask.effort !== "none";
+        const r = await api("ask", payload, thinking ? 360000 : 120000, ask.ctrl);
         if (activeAsk !== ask || store.chatSession !== session) return;
-        store.messages.push({ role: "assistant", text: r.answer || "Ответ пуст." });
+        store.messages.push({ role: "assistant", label: responder(r), text: r.answer || "Ответ пуст." });
         if (ask.sayOut && store.sayOut && !r.spoken) speak(r.answer);
       } catch (e) {
         if (activeAsk !== ask || store.chatSession !== session) return;
@@ -677,26 +713,34 @@ const chatView = {
       try { localStorage.setItem("say_out", store.sayOut ? "1" : "0"); } catch (e) { /* приватный режим */ }
     }
     return { store, draft, input, log, noVoice, prompts, prefill, send, cancelAsk, saveSayOut,
-      awayFromLatest, jumpToLatest, syncLatest };
+      awayFromLatest, jumpToLatest, syncLatest, effort, levels: FLASH_LEVELS, changeEffort };
   },
   template: `
     <section class="chat" aria-labelledby="chatTitle">
       <header class="chat-heading">
         <img class="chat-product" alt="" width="79" height="56" src="/assistant/static/station-344.webp"/>
-        <div><h2 id="chatTitle">Разговор</h2><p class="muted">Станция Мини</p></div>
+        <div><h2 id="chatTitle">Разговор</h2><p class="muted">{{ effort ? 'DeepSeek Flash' : 'Станция Мини' }}</p></div>
+        <label v-if="effort" class="chat-effort">
+          <span>{{ store.savingEffort ? 'Сохраняю…' : 'Рассуждения' }}</span>
+          <select :value="effort" aria-label="Уровень рассуждений DeepSeek Flash"
+                  title="Чем выше уровень, тем дольше может готовиться ответ"
+                  :disabled="!!store.savingEffort || store.askBusy" @change="changeEffort">
+            <option v-for="(name, id) in levels" :key="id" :value="id">{{ name }}</option>
+          </select>
+        </label>
       </header>
       <div ref="log" id="conversationLog" class="chat-log" role="log" tabindex="0"
            aria-label="История разговора" aria-live="polite" @scroll.passive="syncLatest">
         <div v-for="(m, i) in store.messages" :key="i" class="bubble" :class="m.role">
-          <span v-if="m.role !== 'notice'" class="chat-speaker">{{ m.role === 'user' ? 'Ты' : 'Колонка' }}</span>
+          <span v-if="m.role !== 'notice'" class="chat-speaker">{{ m.role === 'user' ? 'Ты' : m.label || 'Колонка' }}</span>
           <div class="bubble-text">{{ m.text }}</div>
         </div>
         <div v-if="store.chatFailure" class="chat-error">
           <div><p class="err"><strong>{{ store.chatFailure.uncertain ? 'Ответ не получен' : 'Запрос не принят' }}</strong>: {{ store.chatFailure.text }}</p>
             <p class="muted">{{ store.chatFailure.uncertain ? 'Команда могла выполниться. Проверь результат перед повтором.' : store.chatFailure.reason }}</p></div>
-          <button class="btn tiny" type="button" @click="send(store.chatFailure)">Повторить</button>
+          <button class="btn tiny" type="button" :disabled="!!store.savingEffort" @click="send(store.chatFailure)">Повторить</button>
         </div>
-        <div v-if="store.askBusy" class="bubble assistant muted" role="status">Жду ответа… <span v-if="store.askElapsed" aria-hidden="true">{{ store.askElapsed }} с</span></div>
+        <div v-if="store.askBusy" class="bubble assistant muted" role="status">{{ effort && effort !== 'none' ? 'Жду ответа DeepSeek Flash…' : 'Жду ответа…' }} <span v-if="store.askElapsed" aria-hidden="true">{{ store.askElapsed }} с</span></div>
         <p v-if="!store.messages.length && !store.askBusy" class="hint">Начни с вопроса или возьми пример ниже.</p>
       </div>
       <div v-if="awayFromLatest" class="chat-jump-row">
@@ -711,7 +755,7 @@ const chatView = {
       <form class="chat-input" @submit.prevent="send()">
         <input ref="input" v-model="draft" maxlength="1000" placeholder="Напиши…" aria-label="Вопрос или команда" autocomplete="off">
         <button v-if="store.askBusy" class="btn" type="button" @click="cancelAsk()">Не ждать</button>
-        <button v-else class="btn primary" type="submit" :disabled="!draft.trim()">Спросить</button>
+        <button v-else class="btn primary" type="submit" :disabled="!draft.trim() || !!store.savingEffort">Спросить</button>
       </form>
       <label class="check chat-voice"><input type="checkbox" v-model="store.sayOut" @change="saveSayOut"> Озвучивать ответы</label>
       <p v-if="noVoice" class="hint">Браузер не умеет озвучивать ответы — они будут только текстом.</p>

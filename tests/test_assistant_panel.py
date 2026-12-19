@@ -371,6 +371,108 @@ class PanelTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(response.json()["spoken"], text)
         dialog.assert_not_called()
 
+    async def test_flash_wait_is_json_and_abort_closes_upstream(self):
+        import asyncio
+        import json
+
+        stop = asyncio.Event()
+        closed = asyncio.Event()
+
+        async def slow():
+            try:
+                await stop.wait()
+                return {"answer": "Готово."}
+            finally:
+                closed.set()
+
+        stream = assistant_panel._waiting_json(slow, interval=.001)
+        self.assertEqual(await anext(stream), b" ")
+        await stream.aclose()
+        self.assertTrue(closed.is_set())
+        stream = assistant_panel._waiting_json(slow, interval=.001)
+        data = await anext(stream)
+        self.assertEqual(data, b" ")
+        stop.set()
+        self.assertEqual(json.loads(data + b"".join([part async for part in stream])), {"answer": "Готово."})
+
+    async def test_flash_reasoning_preference_is_per_account(self):
+        from alice_server.llm import DEEPSEEK_FLASH, OPENCODE_BASE
+        from tools.panel_probe_account import probe_account
+
+        await self.pair()
+        self.a.svc.cfg.llm.base_url = OPENCODE_BASE
+        self.a.svc.cfg.llm.model = DEEPSEEK_FLASH
+        self.a.svc.connections["station"] = [object()]
+
+        async def preference(client):
+            return (await client.get("/assistant/data")).json()["settings"]["chat_reasoning"]
+
+        self.assertEqual(await preference(self.client), "none")
+        with probe_account(self.a.store.db) as (username, password):
+            other = self.second_client()
+            self.assertEqual((await other.post("/assistant/login", json=dict(username=username, password=password))).status_code, 200)
+            for level in ("low", "high", "none", "max"):
+                result = await self.client.post("/assistant/settings", json={"chat_reasoning": level})
+                self.assertEqual(result.status_code, 200)
+                self.assertEqual(await preference(self.client), level)
+                self.assertEqual(await preference(other), "none")
+            self.assertIsNone(self.a.store.setting("station", "chat_reasoning"))
+        again = self.second_client()
+        await again.post("/assistant/login", json=dict(username="tester", password="secret123"))
+        self.assertEqual(await preference(again), "max")
+        for invalid in (None, True, {}, [], "medium", "extreme"):
+            r = await again.post("/assistant/settings", json={"chat_reasoning": invalid})
+            self.assertEqual(r.status_code, 422)
+            r = await again.post("/assistant/ask", json={"text": "таймер на пять минут", "reasoning_effort": invalid})
+            self.assertEqual(r.status_code, 422)
+        self.assertFalse(self.a.store.jobs("station"))
+        self.assertEqual(await preference(again), "max")
+        self.a.svc.cfg.llm.model = "unrelated"
+        self.assertNotIn("chat_reasoning", (await again.get("/assistant/data")).json()["settings"])
+        self.assertEqual((await again.post("/assistant/settings", json={"chat_reasoning": "low"})).status_code, 422)
+
+    async def test_panel_flash_ask_sends_effort_and_identifies_actual_answer(self):
+        import json
+        from unittest.mock import AsyncMock
+        from alice_server.llm import DEEPSEEK_FLASH, OPENCODE_BASE, Dialog
+        from tests.test_opencode_flash import sse
+
+        await self.pair()
+        cfg = self.a.svc.cfg.llm
+        cfg.model, cfg.base_url, cfg.api_key = DEEPSEEK_FLASH, OPENCODE_BASE, "not-real"
+        cfg.fallback_base_url, cfg.fallback_model = "http://127.0.0.1:19137/v1", "qwen4-kolonka"
+        dialog = self.a.svc.dialog = Dialog(cfg)
+        dialog._internet_context = AsyncMock(return_value="")
+        await dialog._client.aclose()
+        requests = []
+
+        def route(req):
+            data = json.loads(req.content)
+            requests.append(data)
+            if data.get("reasoning_effort") == "max":
+                return httpx.Response(503)
+            return sse(data["model"], "Содержательный ответ.")
+
+        dialog._client = httpx.AsyncClient(transport=httpx.MockTransport(route))
+        self.addAsyncCleanup(dialog._client.aclose)
+        await self.client.post("/assistant/settings", json={"chat_reasoning": "high"})
+        for options, level in (({}, "none"), ({"reasoning_effort": "low"}, "low"), ({"reasoning_effort": "high"}, "high"),
+                               ({"reasoning_effort": "none"}, "none")):
+            r = await self.client.post("/assistant/ask", json={"text": "Что такое дифракция", **options})
+            body = r.json()
+            self.assertEqual(body["answer"], "Содержательный ответ.")
+            self.assertEqual((body["source"], body["reasoning_effort"]), ("DeepSeek Flash", level))
+            self.assertEqual(requests[-1].get("reasoning_effort", "none"), level)
+        r = await self.client.post("/assistant/ask", json={"text": "Что такое дифракция", "reasoning_effort": "max"})
+        self.assertEqual(r.json()["source"], "Qwen4")
+        self.assertNotIn("reasoning_effort", r.json())
+        self.assertEqual(len(requests), 6)
+        clock = await self.client.post("/assistant/ask", json={"text": "Скажи время и дату", "reasoning_effort": "max"})
+        self.assertIn("Сейчас", clock.json()["answer"])
+        self.assertNotIn("source", clock.json())
+        self.assertEqual(len(requests), 6)
+        self.assertNotIn("Не озвучивать", (await self.client.get("/assistant/data")).text)
+
     async def test_ask_uses_dialog_for_general_question(self):
         await self.pair()
         calls = []
