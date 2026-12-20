@@ -956,11 +956,13 @@ def router(assistant):
                             if assistant.store.setting(owner,"chat_private") is None:
                                 assistant.store.set_setting(owner,"chat_private",chat.private(assistant.store,owner))
                         assistant.store.set_setting(device,"privacy_v4",True)
+                    previous = assistant.store.setting(device, "private", False)
                     assistant.store.set_setting(device, "private", value)
-                    if value:
+                    if value or previous != value:
                         hub.invalidate(device)
+                        assistant.reset_conversation(device)
+                    if value:
                         assistant.store.forget_history(device)
-                        assistant.store.set_setting(device, "last_answer", "")
             elif key == "notifications" and type(value) is bool:
                 assistant.store.set_setting(device, key, value)
             elif key == "verbosity" and value in ("short", "long"):
@@ -1119,6 +1121,8 @@ def router(assistant):
     async def memory_action(request: Request):
         device = identity(request)
         data = await request.json()
+        if identity(request) != device:
+            raise HTTPException(401, "Сеанс панели изменился")
         action = data.get("action")
         if action == "delete":
             mem_id = int(data.get("id", 0))
@@ -1213,9 +1217,18 @@ def router(assistant):
         return await route_ask(request, device, data, text, effort)
 
     async def route_ask(request, device, data, text, effort):
+        from .memory_edits import is_memory_write, release_unrelated
+
+        quick = not (data.get("topic") or data.get("temporary") or data["_private"])
+        if quick:
+            memory_session = "panel-" + hashlib.sha256(request.cookies["assistant_session"].encode()).hexdigest()
+            _ctx_now = release_unrelated(assistant.store, device, text, memory_session)
+            if is_memory_write(text, _ctx_now) and not assistant.ringing.get(device):
+                if result := await assistant.memory_turn(device, text, _ctx_now, memory_session):
+                    return await finish_ask(request, data, device, text, result.text, False)
         if data.get("_send") and not data.get("temporary") and not data["_private"]:
             matches = await hub.recall(device, data.get("topic",0), text)
-            if matches is not None:
+            if matches is not None and (matches or not quick):
                 lines = [datetime.fromtimestamp(m["created"], ZoneInfo(assistant.tz)).strftime("%d.%m.%Y")
                          + " · " + m["title"] for m in matches]
                 answer = "Сохранённые решения\n" + "\n".join(lines) if lines else "Сохранённых решений по этой теме не нашла."
@@ -1237,7 +1250,13 @@ def router(assistant):
         # Resolve spoken timer lengths before a generic «поставь ...» music search.
         from . import command_chain
         from .spoken_time import timer_request
-        _ctx_now = assistant.store.context(device)
+        if not assistant.ringing.get(device):
+            from . import memory_recall
+            if result := await memory_recall.handle(assistant, device, text, _ctx_now, memory_session):
+                return await finish_ask(request, data, device, text, result.text, False)
+            if _ctx_now.get("dialog") == memory_session and _ctx_now.get("memory_focus"):
+                assistant.store.set_context(device)
+                _ctx_now = {}
         dictating = _ctx_now.get("dialog") == device and _ctx_now.get("pending") in ("note_text", "schedule_label")
         batch = None if assistant.ringing.get(device) else command_chain.parse(text, assistant.tz)
         if data.get("_send") and not dictating and not _ctx_now.get("pending") and not assistant.ringing.get(device):
@@ -1262,7 +1281,7 @@ def router(assistant):
         if (data.get("stream") is True and phrases.normal(text) in (
                 "продолжи", "расскажи подробнее", "подробнее", "продолжи рассказ")
                 and not assistant.ringing.get(device) and not _ctx_now.get("pending")
-                and not _ctx_now.get("job_id") and not _ctx_now.get("schedule_focus")
+                and not _ctx_now.get("job_id") and not _ctx_now.get("schedule_focus") and not _ctx_now.get("memory_focus")
                 and assistant.store.setting(device, "last_domain", "") == "conversation"):
             prompt = "Продолжи предыдущий ответ, добавь подробности и примеры без повторения уже сказанного."
             if data.get("_send"):

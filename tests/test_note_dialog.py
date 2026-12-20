@@ -57,8 +57,9 @@ class TaskSequenceTests(NoteDialogTests):
         text = await self.say("нет, в нижнем ящике", dialog="d1")
         self.assertIn("Исправила", text)
         self.assertEqual(len(self.active()), 1)
-        self.assertEqual(self.active()[0]["title"], "в нижнем ящике")
-        self.assertIn("корм в шкафу", self.active()[0]["body"])
+        self.assertEqual(self.active()[0]["title"], "корм в нижнем ящике")
+        self.assertEqual(self.active()[0]["body"], "корм в нижнем ящике")
+        self.assertNotIn("шкафу", self.active()[0]["body"])
 
         self.assertIsNone(await self.say("не записывай", dialog="d1"))
         self.assertEqual(len(self.rows()), 2)  # устаревшая + активная, новых нет
@@ -108,7 +109,7 @@ class CorrectionTests(NoteDialogTests):
         self.assertEqual(len(rows), 2)
         superseded = [r for r in rows if r["status"] == "superseded"]
         self.assertEqual(superseded[0]["title"], "корм в шкафу")
-        self.assertEqual(self.active()[0]["title"], "в нижнем ящике")
+        self.assertEqual(self.active()[0]["title"], "корм в нижнем ящике")
         ctx = self.a.store.context("s")
         self.assertEqual(ctx["pending"], "memory_fresh")
         self.assertEqual(ctx["id"], self.active()[0]["id"])
@@ -128,7 +129,8 @@ class CorrectionTests(NoteDialogTests):
         await self.say("запомни, что корм в шкафу", dialog="d1")
         await self.say("нет, в нижнем ящике", dialog="d1")
         await self.say("наоборот, в верхнем ящике", dialog="d1")
-        self.assertEqual(self.active()[0]["title"], "в верхнем ящике")
+        self.assertEqual(self.active()[0]["title"], "корм в верхнем ящике")
+        self.assertNotIn("нижнем", self.active()[0]["body"])
         self.assertEqual(len(self.active()), 1)
         self.assertEqual(len(self.rows()), 3)
 
@@ -139,7 +141,7 @@ class CorrectionTests(NoteDialogTests):
         self.assertIn("Исправила", text)
         self.assertIn("ключи в ящике", text)
         # Первой записи не трогаем: исправляется только самая свежая.
-        self.assertEqual({r["title"] for r in self.active()}, {"корм в шкафу", "в полке"})
+        self.assertEqual({r["title"] for r in self.active()}, {"корм в шкафу", "ключи в полке"})
 
     async def test_correction_foreign_dialog(self):
         await self.say("запомни, что корм в шкафу", dialog="d1")

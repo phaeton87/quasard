@@ -618,13 +618,20 @@ class AssistantStore:
 
     # ---------------------------------------------------------------- долговременная память
     def add_memory(self, device, kind, title, body="", source="explicit", provenance="explicit", meta=None):
-        device, _ = self.household(device)
+        home = self.household(device)
+        values = (kind, title[:300], body[:4000], source, provenance)
+        encoded = json.dumps(meta or {}, ensure_ascii=False, sort_keys=True)
         now = time.time()
         with self.db:
+            if not self.db.in_transaction:
+                self.db.execute("BEGIN IMMEDIATE")
+            row = self.db.execute("SELECT id FROM memory WHERE " + self._HOUSE +
+                                  " AND status='active' AND kind=? AND title=? AND body=? AND source=?"
+                                  " AND provenance=? AND meta=? LIMIT 1", (*home, *values, encoded)).fetchone()
+            if row:
+                return row["id"]
             cur = self.db.execute("INSERT INTO memory(device,kind,title,body,source,provenance,created,updated,meta) "
-                                  "VALUES(?,?,?,?,?,?,?,?,?)",
-                                  (device, kind, title[:300], body[:4000], source, provenance, now, now,
-                                   json.dumps(meta or {}, ensure_ascii=False)))
+                                  "VALUES(?,?,?,?,?,?,?,?,?)", (home[0], *values, now, now, encoded))
         return cur.lastrowid
 
     def memories(self, device, kinds=None, statuses=("active",), limit=None):
@@ -648,19 +655,72 @@ class AssistantStore:
             values = dict(values, meta=json.dumps(values["meta"], ensure_ascii=False))
         values["updated"] = time.time()
         with self.db:
-            self.db.execute("UPDATE memory SET " + ",".join(k + "=?" for k in values) + " WHERE id=? AND " + self._HOUSE,
-                            (*values.values(), mem_id, *self.household(device)))
-
-    def delete_memory(self, mem_id, device):
-        with self.db:
-            row = self.memory(mem_id, device)
-            if row:
+            changed = self.db.execute("UPDATE memory SET " + ",".join(k + "=?" for k in values) + " WHERE id=? AND " + self._HOUSE,
+                                      (*values.values(), mem_id, *self.household(device)))
+            if changed.rowcount and {"title", "body", "status"} & values.keys():
                 self.db.execute("DELETE FROM memory_vec WHERE id=?", (mem_id,))
-                self.db.execute("DELETE FROM memory WHERE id=? AND device=?", (mem_id, row["device"]))
+
+    def replace_memory(self, device, old, kind, title, body, source=None, meta=None):
+        """Create one successor of a still-visible, unchanged active row, or do nothing."""
+        with self.db:
+            if not self.db.in_transaction:
+                self.db.execute("BEGIN IMMEDIATE")
+            current = self.memory(old["id"], device)
+            if not current or current["status"] != "active" or current != old:
+                return None
+            attrs = json.loads(current["meta"])
+            attrs.update(meta or {})
+            now = time.time()
+            result = self.db.execute(
+                """UPDATE memory SET status='superseded', updated=?
+                   WHERE id=? AND device=? AND status='active' AND created=? AND updated=?""",
+                (now, old["id"], current["device"], current["created"], current["updated"]))
+            if not result.rowcount:
+                return None
+            successor = self.db.execute(
+                """INSERT INTO memory(device,kind,title,body,source,provenance,created,updated,meta)
+                   VALUES(?,?,?,?,?,?,?,?,?)""",
+                (current["device"], kind, title[:300], body[:4000], source or current["source"],
+                 current["provenance"], now, now, json.dumps(attrs, ensure_ascii=False))).lastrowid
+            self.db.execute("UPDATE memory SET superseded_by=? WHERE id=?", (successor, old["id"]))
+            self.db.execute("DELETE FROM memory_vec WHERE id=?", (old["id"],))
+        return successor
+
+    def delete_memory(self, mem_id, device, *, expected=None):
+        with self.db:
+            if not self.db.in_transaction:
+                self.db.execute("BEGIN IMMEDIATE")
+            row = self.memory(mem_id, device)
+            if not row or (expected is not None and row != expected):
+                return False
+            # Forgetting a record must not leave earlier versions readable in the panel.
+            ids = self.db.execute(
+                """WITH RECURSIVE versions(id) AS (
+                       SELECT id FROM memory WHERE id=? AND device=?
+                       UNION SELECT m.id FROM memory m JOIN versions v ON m.superseded_by=v.id
+                       WHERE m.status='superseded' AND m.device=?
+                   ) SELECT id FROM versions""", (mem_id, row["device"], row["device"])).fetchall()
+            self.db.executemany("DELETE FROM memory_vec WHERE id=?", ids)
+            self.db.executemany("DELETE FROM memory WHERE id=?", ids)
+            return True
+
+    def clear_memory(self, device, rows):
+        """Clear the exact household snapshot reviewed by the user, including old versions."""
+        with self.db:
+            # Take the writer lock before comparing. No other writer can add rows between check and delete.
+            if not self.db.in_transaction:
+                self.db.execute("BEGIN IMMEDIATE")
+            if self.memories(device, statuses=("active", "superseded")) != rows:
+                return False
+            ids = [(r["id"],) for r in rows]
+            self.db.executemany("DELETE FROM memory_vec WHERE id=?", ids)
+            self.db.executemany("DELETE FROM memory WHERE id=?", ids)
+            return True
 
     def set_memory_vec(self, mem_id, model, dim, vec):
         with self.db:
-            self.db.execute("INSERT OR REPLACE INTO memory_vec(id,model,dim,vec) VALUES(?,?,?,?)", (mem_id, model, dim, vec))
+            self.db.execute("""INSERT OR REPLACE INTO memory_vec(id,model,dim,vec)
+                               SELECT id,?,?,? FROM memory WHERE id=? AND status='active'""", (model, dim, vec, mem_id))
 
     def memory_vecs(self, model):
         return {r["id"]: r["vec"] for r in self.db.execute("SELECT id,vec FROM memory_vec WHERE model=?", (model,))}
