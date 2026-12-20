@@ -30,6 +30,10 @@ def probe_account(con):
             con.execute("DELETE FROM panel_sessions WHERE token IN "
                         "(SELECT name FROM settings WHERE device='panel' AND value=?)", (encoded,))
             con.execute("DELETE FROM settings WHERE device='panel' AND value=?", (encoded,))
+            if con.execute("SELECT 1 FROM sqlite_master WHERE name='chat_topics'").fetchone():
+                con.execute("DELETE FROM chat_messages WHERE topic IN (SELECT id FROM chat_topics WHERE owner=?)", (device,))
+                for table in ("chat_topics", "chat_receipts", "chat_decisions", "task_drafts"):
+                    con.execute("DELETE FROM " + table + " WHERE owner=?", (device,))
             con.execute("DELETE FROM plan_steps WHERE plan_id IN (SELECT id FROM plans WHERE device=?)", (device,))
             con.execute("DELETE FROM memory_vec WHERE id IN (SELECT id FROM memory WHERE device=?)", (device,))
             for table in ("context", "events", "history", "items", "outbox", "jobs", "memory",

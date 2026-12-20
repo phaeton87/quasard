@@ -217,6 +217,24 @@ class QuestionPreviewTests(IsolatedAsyncioTestCase):
         self.session._answer.assert_awaited_once_with("ref", "id", 1, "Полная запись")
         self.assertNotIn("prepared", self.rec.last_decode)
 
+    async def test_final_packet_uses_full_audio_even_if_local_keeps_hearing_the_first_question(self):
+        await self.pause()
+        size = self.req.preview.pcm.size
+        await self.req.preview.task
+
+        def slow_final(pcm):
+            time.sleep(0.05)
+            return "Нет, я хотел спросить про дождь."
+
+        self.rec._transcribe_openai.side_effect = slow_final
+        extra = np.r_[np.full(5 * 512, .1), np.zeros(31 * 512)].astype(np.float32)
+        await self.session._on_binary(frame_stream(1, extra.tobytes()))
+        await self.session._current
+        self.rec._transcribe_local.assert_called_once()
+        self.assertGreater(self.rec._transcribe_openai.call_args.args[0].size, size)
+        self.assertNotIn("prepared", self.rec.last_decode)
+        self.session._answer.assert_awaited_once_with("ref", "id", 1, "Нет, я хотел спросить про дождь.")
+
     async def test_short_correction_and_second_pause(self):
         await self.pause()
         await self.req.preview.task

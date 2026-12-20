@@ -22,6 +22,7 @@ from zoneinfo import ZoneInfo
 if TYPE_CHECKING:
     from .assistant import Reply
 
+from . import taskboard
 from .assistant_time import interval_from, normal, when
 from .emby_commands import Command
 from .vacuum import ROOM_ALIASES, WORKING_STATES, VacuumCommand
@@ -330,6 +331,11 @@ class PlanEngine:
 
     async def _tick_plan(self, plan: dict, now: float) -> None:
         device = plan["device"]
+        if plan["status"] == "paused":
+            for step in self.store.steps(plan["id"]):
+                if step["status"] == "waiting":
+                    self.a.background_task(("plan-poll", step["id"]), self._poll_step(plan, step, now))
+            return
         if plan["status"] == "planned":
             if plan["due"] > now:
                 return
@@ -360,6 +366,17 @@ class PlanEngine:
             deps = json.loads(step["deps"])
             if not all(d in done_ids for d in deps):
                 continue
+            if plan["source"] == "workspace" and step["kind"] in ("vacuum", "cinema"):
+                occupied = self.store.db.execute("""SELECT 1 FROM plan_steps s JOIN plans p ON s.plan_id=p.id
+                    WHERE p.device=? AND s.kind=? AND s.status IN ('running','waiting','unknown')
+                    AND p.status!='cancelled' LIMIT 1""",(device,step["kind"])).fetchone()
+                if occupied:
+                    continue
+            if plan["source"] == "workspace" and step["kind"] in ("remind", "notify"):
+                # Both the claim and the job are local. Never leave a running step
+                # waiting for a background callback across a process restart.
+                taskboard.deliver(self.store, step, device, now)
+                continue
             # Статус фиксируется синхронно, чтобы следующий тик не отправил шаг дважды.
             attempts = (step["attempts"] or 0) + 1
             self.store.update_step(step["id"], status="running", started=now, attempts=attempts)
@@ -367,7 +384,7 @@ class PlanEngine:
             self.a.background_task(("plan-step", step["id"]), self._execute_step(plan, running, now))
 
     def _route_cancelled(self, plan):
-        return (plan.get("source") == "voice_rooms" and
+        return (plan.get("source") in ("voice_rooms", "workspace") and
                 (self.store.plan(plan["id"], plan["device"]) or {}).get("status") == "cancelled")
 
     async def _execute_step(self, plan: dict, step: dict, now: float) -> None:
@@ -376,23 +393,44 @@ class PlanEngine:
         device = plan["device"]
         kind, params = step["kind"], json.loads(step["params"])
         try:
+            if plan["source"] == "workspace" and self._route_cancelled(plan):
+                return
+            if kind == "cinema":
+                return await taskboard.cinema(self, plan, step, now)
             if kind == "vacuum":
                 if self._route_cancelled(plan):
                     return
+                if plan["source"] == "workspace":
+                    state = await self._vacuum_state()
+                    if self._route_cancelled(plan):
+                        return
+                    if not (self._docked(state) or state == "idle"):
+                        self.store.update_step(step["id"], status="failed", finished=now, result="Робот занят или недоступен")
+                        taskboard.mark(self.store, step, "Робот занят или недоступен. Запуск отложен")
+                        return
                 speech = await self.svc.vacuum.execute(VacuumCommand(params.get("room"), params.get("mode", "vacuum"), "clean"))
                 if self._route_cancelled(plan):
                     return
-                if not getattr(self.svc.vacuum, "last_ok", True):
-                    self.store.update_step(step["id"], status="failed", finished=now, result=speech)
+                if not getattr(self.svc.vacuum, "last_ok", plan["source"] != "workspace"):
+                    # The adapter also returns last_ok=False on a lost response.
+                    # The robot may already be cleaning. Block other work until checked.
+                    status = "unknown" if plan["source"] == "workspace" else "failed"
+                    self.store.update_step(step["id"], status=status, finished=now, result=speech)
+                    if status == "unknown":
+                        speech = "Нет подтверждения отправки. Проверь состояние робота перед повтором."
+                        taskboard.mark(self.store, step, speech)
                     self._report_problem(device, plan, step, speech)
                 elif params.get("wait") or step["wait_after"]:
                     self.store.update_step(step["id"], status="waiting", result=speech)
+                    if plan["source"] == "workspace":
+                        taskboard.mark(self.store, step, "Отправлено. Жду начала уборки")
                     self._poll[step["id"]] = {"seen": False, "since": now, "last": 0.0}
                 else:
                     self.store.update_step(step["id"], status="done", finished=now, result=speech)
             elif kind == "vacuum_dock":
                 speech = await self.svc.vacuum.execute(VacuumCommand(None, "vacuum", "dock"))
-                self.store.update_step(step["id"], status="done", finished=now, result=speech)
+                status = "done" if plan["source"] != "workspace" or getattr(self.svc.vacuum,"last_ok",False) else "unknown"
+                self.store.update_step(step["id"], status=status, finished=now, result=speech)
             elif kind == "lotok":
                 speech = await self.svc.lotok.clean()
                 ok = speech.startswith(("Начинаю", "Лоток уже"))
@@ -401,7 +439,9 @@ class PlanEngine:
                     self._report_problem(device, plan, step, speech)
             elif kind == "tv":
                 speech = await self.svc.emby.execute(Command("on" if params.get("on") else "off"), device)
-                self.store.update_step(step["id"], status="done", finished=now, result=speech)
+                ok = speech.startswith(("Телевизор включён", "Выключаю телевизор"))
+                self.store.update_step(step["id"], status="done" if ok or plan["source"] != "workspace" else "unknown",
+                                       finished=now, result=speech)
             elif kind == "music_pause":
                 speech = await self.a.action(device, "music_off")
                 ok = "пауз" in speech
@@ -428,7 +468,8 @@ class PlanEngine:
             if self._route_cancelled(plan):
                 return
             log.exception("Шаг %s задания %s не выполнен", step["id"], plan["id"])
-            self.store.update_step(step["id"], status="failed", finished=now, result="ошибка выполнения")
+            self.store.update_step(step["id"], status="unknown" if plan["source"] == "workspace" else "failed",
+                                   finished=now, result="ошибка выполнения")
             self._report_problem(device, plan, step, "Не получилось выполнить шаг. Проверь устройство.")
 
     def _report_problem(self, device, plan, step, speech):
@@ -448,6 +489,8 @@ class PlanEngine:
         return state in ("charging", "charging_complete", "docked", "заряжается")
 
     async def _poll_step(self, plan: dict, step: dict, now: float) -> None:
+        if step["kind"] == "cinema":
+            return await taskboard.cinema(self, plan, step, now, polling=True)
         meta = self._poll.get(step["id"], {"seen": False, "since": now, "last": 0.0})
         if now - meta.get("last", 0) < self.POLL_INTERVAL:
             return
@@ -459,9 +502,16 @@ class PlanEngine:
             return
         waited = now - meta.get("since", now)
         if state in WORKING_STATES:
+            if not meta["seen"] and plan["source"] == "workspace":
+                taskboard.mark(self.store, step, "Робот начал уборку")
             meta["seen"] = True
             return
         if state in ("unavailable", "offline", "device_offline", "unknown", ""):
+            if plan["source"] == "workspace":
+                taskboard.mark(self.store, step, "Нет связи. Проверь, чем закончилась уборка")
+                self.store.update_step(step["id"], status="unknown", finished=now, result="Нет связи")
+                self._poll.pop(step["id"], None)
+                return
             if waited > 600:
                 self._fail_wait(plan, step, now, "Пылесос не отвечает уже десять минут. Проверь устройство.")
             return
@@ -475,6 +525,8 @@ class PlanEngine:
             return
         if self._docked(state) or state == "idle":
             if meta.get("seen"):
+                if plan["source"] == "workspace":
+                    taskboard.mark(self.store,step,"Уборка завершена")
                 self.store.update_step(step["id"], status="done", finished=now, result=f"state {state}")
                 self._poll.pop(step["id"], None)
             elif waited > 300:
@@ -494,9 +546,15 @@ class PlanEngine:
         return [p for p in self.store.plans(device, statuses=("planned", "running"))
                 if p["source"] == "voice_rooms" and p["device"] == device and p["due"] <= time.time()]
 
+    def current_cleaning(self, device):
+        return [p for p in self.store.plans(device, ("running", "paused"))
+                if p["source"] == "workspace" and p["device"] == device and any(
+                    step["kind"] == "vacuum" and step["status"] in ("running", "waiting")
+                    for step in self.store.steps(p["id"]))]
+
     def cancel_room_queues(self, device):
         """Stop the remaining route before awaiting the robot. Keep unrelated plans intact."""
-        queues = self.room_queues(device)
+        queues = self.room_queues(device) + self.current_cleaning(device)
         for plan in queues:
             self.store.update_plan(plan["id"], device, status="cancelled")
             for step in self.store.steps(plan["id"]):
@@ -538,6 +596,8 @@ class PlanEngine:
     @staticmethod
     def describe_step(step: dict) -> str:
         params = step["params"] if isinstance(step["params"], dict) else json.loads(step["params"])
+        if step["kind"] in ("cinema","shopping","todo"):
+            return taskboard.description(step)
         names = {"vacuum": "уборка " + str(params.get("room") or "всех комнат"),
                  "vacuum_dock": "пылесос на базу", "lotok": "очистка лотка",
                  "tv": "телевизор " + ("включим" if params.get("on") else "выключим"),
@@ -792,6 +852,11 @@ async def _apply_action(assistant, device, plan, action, ctx) -> str:
     store = assistant.store
     kind = action.get("type")
     steps = store.steps(plan["id"])
+    if plan["source"] == "workspace" and kind == "resume":
+        return Reply("Проверь результат в карточке поручения. Повтор нужно подтвердить отдельно.")
+    if plan["source"] == "workspace" and kind == "cancel_plan":
+        taskboard.cancel(store, plan)
+        return Reply("Отменила оставшиеся шаги. Начатое действие останови отдельно.")
     if kind == "cancel_plan":
         for s in steps:
             if s["status"] in ("pending",):
@@ -809,7 +874,12 @@ async def _apply_action(assistant, device, plan, action, ctx) -> str:
                          "Дождись завершения или останови устройство вручную.")
         if target["status"] in ("done", "cancelled"):
             return Reply(f"Шаг «{assistant.plans.describe_step(target)}» уже { 'выполнен' if target['status'] == 'done' else 'отменен' }.")
-        store.update_step(target["id"], status="cancelled")
+        if plan["source"] == "workspace":
+            if target["status"] != "pending":
+                return Reply("Сначала проверь результат этого шага в панели.")
+            taskboard.skip(store, plan, target)
+        else:
+            store.update_step(target["id"], status="cancelled")
         return Reply(f"Отменила шаг: {assistant.plans.describe_step(target)}. Остальные шаги выполняются.")
     if kind == "reschedule":
         if plan["status"] == "running":
@@ -839,7 +909,10 @@ async def _apply_action(assistant, device, plan, action, ctx) -> str:
             store.update_plan(plan["id"], device,
                               label=re.sub(rf"{room}", replacement, plan["label"], count=1))
             return Reply(f"Заменила: вместо «{room}» буду убирать «{replacement}».")
-        store.update_step(target["id"], status="cancelled")
+        if plan["source"] == "workspace":
+            taskboard.skip(store, plan, target)
+        else:
+            store.update_step(target["id"], status="cancelled")
         return Reply(f"Убрала «{room}» из задания. Остальные шаги выполняются.")
     if kind == "resume":
         retried = 0

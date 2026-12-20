@@ -2,7 +2,7 @@
    (планы, память, история, настройки, диагностика, о приложении). */
 const { createApp, reactive, ref, computed, watch, onMounted, onUnmounted, nextTick } = Vue;
 
-const PANEL_VERSION = "3.49.0";
+const PANEL_VERSION = "4.0.0";
 const FLASH_LEVELS = { none: "Выключены", low: "Низкий", high: "Высокий", max: "Максимальный" };
 
 function freshDrafts() {
@@ -76,6 +76,7 @@ function cancelAsk(silent = false) {
   const partial = store.partialAnswer;
   finishAsk(ask);
   ask.ctrl.abort();
+  if (!silent && ask.rid) api("chat", {action:"stop", request_id:ask.rid}).catch(() => {});
   if (partial && !silent) {
     store.messages.push({ ...partial, interrupted: "Генерация остановлена." });
   } else if (!silent) store.messages.push({
@@ -84,7 +85,7 @@ function cancelAsk(silent = false) {
 }
 
 function resetChatSession() {
-  cancelAsk(true);
+  forgetDesk();
   store.chatSession++;
   store.savingEffort = null;
   store.messages = [];
@@ -129,6 +130,14 @@ LIGHT_MQ.addEventListener("change", () => { if (store.theme === "system") applyT
 applyTheme(localStorage.getItem(THEME_KEY) || "light");
 
 async function readChatStream(response, onDelta) {
+  // Older browsers can still receive a complete NDJSON reply. A topic or
+  // temporary question must never fall back to the quick-chat command route.
+  if (!response.body?.getReader || typeof TextDecoder === "undefined") {
+    const lines = (await response.text()).trim().split("\n");
+    const last = JSON.parse(lines[lines.length - 1]);
+    if (last.type === "done" && last.ok && typeof last.answer === "string") return last;
+    throw new SyntaxError();
+  }
   const reader = response.body.getReader();
   const decoder = new TextDecoder("utf-8", { fatal: true });
   let buffer = "";
@@ -159,7 +168,10 @@ async function api(path, body, timeoutMs = 30000, ctrl = new AbortController(), 
   try {
     r = await fetch("/assistant/" + path, {
       method: body ? "POST" : "GET",
-      headers: body ? { "Content-Type": "application/json" } : {},
+      headers: {
+        ...(body ? { "Content-Type": "application/json" } : {}),
+        ...(store.snapshot?.settings?.panel_session ? {"X-Panel-Session":store.snapshot.settings.panel_session} : {})
+      },
       body: body ? JSON.stringify(body) : undefined,
       credentials: "same-origin",
       signal: ctrl.signal,
@@ -227,6 +239,8 @@ function canSync() {
 async function reload(background = false) {
   if (background && (readingData || !canSync())) return false;
   const generation = ++readGeneration;
+  const initialTopic = desk.id;
+  const knownTopics = new Set([...Object.keys(desk.drafts).map(Number), ...desk.topics.map(t => t.id)]);
   const revision = effortRevision;
   readingData++;
   const hadSession = store.paired;
@@ -239,13 +253,29 @@ async function reload(background = false) {
     if (revision !== effortRevision && snapshot.settings && store.snapshot?.settings) {
       snapshot.settings.chat_reasoning = store.snapshot.settings.chat_reasoning;
     }
+    if (capable() && ["chat_epoch","chat_private","workspace","panel_session"].some(k =>
+        store.snapshot.settings[k] !== snapshot.settings?.[k])) forgetDesk();
+    else if (Array.isArray(snapshot.settings?.topic_ids)) {
+      const live = new Set(snapshot.settings.topic_ids);
+      if (initialTopic > 0 && initialTopic === desk.id && !live.has(initialTopic)) {
+        forgetDesk();
+      } else {
+        for (const id of knownTopics) {
+          if (id <= 0 || live.has(id)) continue;
+          delete desk.drafts[id];
+          delete desk.scroll[id];
+          desk.topics = desk.topics.filter(t => t.id !== id);
+          desk.results = null;
+        }
+      }
+    }
     store.snapshot = snapshot;
     store.paired = true;
     store.role = store.snapshot.role || null;
     store.error = "";
     store.loadError = "";
     store.dataAt = Math.floor(Date.now() / 1000);
-    seedChat();
+    if (!capable()) seedChat();
     return true;
   } catch (e) {
     if (generation !== readGeneration || (session !== store.chatSession && e.status !== 401)) return false;
@@ -626,6 +656,298 @@ const homeView = {
     </div>`,
 };
 
+function deskState() {
+  return { tab: "", id: 0, title: "Быстрый чат", topics: [], decisions: [], drafts: {}, scroll: {}, more: false,
+    events: [], plans: [], templates: [], changed: false, busy: false, query: "", results: null, task: "", error: "", quote: "" };
+}
+const desk = reactive(deskState());
+const capable = () => store.snapshot?.settings?.workspace === 4;
+let pageRead = 0;
+function forgetDesk() {
+  ++pageRead;
+  cancelAsk(true);
+  Object.assign(desk, deskState());
+  store.messages = [];
+  store.chatDraft = "";
+  store.chatFailure = null;
+  store.drafts.settings = null;
+  window.speechSynthesis?.cancel();
+}
+function dialogName(r) {
+  if (r.source === "Qwen4") return "Qwen4 · резерв";
+  const level = FLASH_LEVELS[r.reasoning_effort];
+  return r.source === "DeepSeek Flash" && level ?
+    r.source + " · " + (r.reasoning_effort === "none" ? "без рассуждений" : level.toLowerCase() + " уровень")
+    : r.source || "Колонка";
+}
+function showDesk(tab, text) {
+  desk.error = "";
+  if (text != null) desk.task = text.slice(0, 1000);
+  desk.tab = tab;
+}
+async function getPage({ older = false, force = false, anchor = 0 } = {}) {
+  if (!capable() || desk.id < 0 || store.askBusy || store.snapshot.settings.chat_private) return;
+  const seq = ++pageRead;
+  const before = older ? store.messages.find(m => m.id)?.id || 0 : 0;
+  const id = desk.id;
+  try {
+    const data = await api("chat", { action: "page", topic: id, before, anchor });
+    if (seq !== pageRead || store.askBusy || id !== desk.id || !data.messages) return;
+    const el = document.getElementById("conversationLog");
+    const atBottom = !el || el.scrollHeight - el.clientHeight - el.scrollTop <= 48;
+    const top = el?.scrollTop || 0, height = el?.scrollHeight || 0;
+    const remote = data.messages.map(m => ({ id:m.id, role:m.role, text:m.content, label:dialogName(m),
+      created:m.created, sources:m.sources, key:"msg-" + m.id }));
+    const local = store.messages;
+    if (force || !local.length || anchor) {
+      store.messages = remote;
+      desk.more = data.more;
+    } else if (older) {
+      store.messages = [...remote, ...local];
+      desk.more = data.more;
+    } else {
+      // A second client can finish its reply before our in-flight reply.
+      // Merge by message id even when the missing turn precedes our last id.
+      const known = new Set(local.map(m => m.id));
+      const fresh = remote.filter(m => !known.has(m.id));
+      if (!fresh.length) return;
+      if (data.more && !remote.some(m => known.has(m.id)) && local.every(m => m.id)) {
+        // The whole latest page changed. Backfill through its first id.
+        store.messages = remote;
+        desk.more = true;
+      } else {
+        for (const m of fresh) {
+          const i = local.findIndex(row => row.id > m.id);
+          if (i < 0) local.push(m);
+          else local.splice(i, 0, m);
+        }
+      }
+      if (!atBottom) desk.changed = true;
+    }
+    await nextTick();
+    if (el && seq === pageRead) {
+      if (older) el.scrollTop = top + el.scrollHeight - height;
+      else if (force && desk.scroll[id] != null && !anchor) el.scrollTop = desk.scroll[id];
+      else el.scrollTop = atBottom || force ? el.scrollHeight : top;
+    }
+  } catch (e) {
+    if (seq !== pageRead) return;
+    if (id && e.status === 404) { forgetDesk(); getPage({ force:true }); }
+    toast(e.message, true);
+  }
+}
+function switchTopic(id, title, anchor = 0) {
+  if (store.askBusy) return toast("Сначала останови текущий ответ", true);
+  const old = desk.id;
+  if (old >= 0 && !store.snapshot.settings.chat_private) {
+    desk.drafts[old] = store.chatDraft;
+    desk.scroll[old] = document.getElementById("conversationLog")?.scrollTop;
+  }
+  desk.quote = "";
+  desk.id = id;
+  desk.title = title || (id < 0 ? "Временный чат" : "Быстрый чат");
+  desk.tab = "";
+  desk.more = desk.changed = false;
+  store.messages = [];
+  store.chatDraft = desk.drafts[id] || "";
+  store.chatFailure = null;
+  store.screen = "chat";
+  nextTick(() => getPage({ force:true, anchor }));
+}
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    toast("Скопировано");
+  } catch (_) { window.prompt("Скопируй текст", text); }
+}
+function richText(text) {
+  return text.split(/(?:\x60\x60\x60[^\n`]*\n([\s\S]*?)\x60\x60\x60)/g).map((s,i) => ({
+    code: i%2, text:s, spans: i%2 ? [] : s.split(/(https?:\/\/[^\s<>"']+)/g)
+  }));
+}
+const workspaceView = {
+  setup() {
+    const modal = ref(null);
+    const archived = ref(false), attention = ref(false);
+    const title = computed(() => ({topics:"Темы и решения", tasks:"Поручения", message:"Сообщение"}[desk.tab]));
+    const date = ts => new Date(ts*1000).toLocaleString("ru", {dateStyle:"medium", timeStyle:"short"});
+    const selected = ref(null);
+    let stamp = 0;
+    function close() { desk.tab = ""; }
+    async function load() {
+      const token = ++stamp;
+      const tab = desk.tab;
+      if (tab === "message" || !tab) return;
+      try {
+        const data = await api(tab === "tasks" ? "tasks" : "chat", { action:"list" });
+        if (token !== stamp || desk.tab !== tab) return;
+        desk.error = "";
+        if (tab === "tasks") {
+          desk.plans = data.cards;
+          desk.templates = data.templates;
+        } else {
+          desk.topics = data.topics;
+          desk.decisions = data.decisions;
+        }
+      } catch (e) { if (token === stamp) desk.error = e.message; }
+    }
+    onMounted(() => { modal.value.showModal(); load(); });
+    watch(() => desk.tab, load);
+    onUnmounted(() => { ++stamp; modal.value?.close(); });
+    const tick = setInterval(() => { if (desk.tab === "tasks" && !desk.busy && !document.hidden) load(); }, 12000);
+    onUnmounted(() => clearInterval(tick));
+    async function run(path, data, next) {
+      if (desk.busy) return;
+      desk.busy = true;
+      desk.error = "";
+      try {
+        const out = await api(path, data);
+        if (next) next(out);
+        if (desk.tab) await load();
+      } catch (e) {
+        desk.error = e.message;
+        if (e.status === 409) await load();
+      } finally { desk.busy = false; }
+    }
+    function topic(action, item = {}) {
+      let name;
+      if (["create","rename"].includes(action)) {
+        name = prompt("Название темы. Сообщения сохранятся до удаления темы.", item.title || "");
+        if (!name?.trim()) return;
+      }
+      if (action === "delete" && !confirm("Удалить тему и все её сообщения? Отдельно сохранённые решения останутся.")) return;
+      run("chat", {action, topic:item.id || 0, rev:item.rev, title:name}, out => {
+        if (action === "create") switchTopic(out.topic, name);
+        if (action === "rename" && desk.id === item.id) desk.title = name;
+        if (["delete","archive"].includes(action) && desk.id === item.id) switchTopic(0);
+        if (action === "delete") { delete desk.drafts[item.id]; delete desk.scroll[item.id]; }
+      });
+    }
+    function decide(action, item) {
+      const shared = ["note","share"].includes(action);
+      if (action === "forget" && !confirm("Удалить решение и все его редакции?")) return;
+      if (action === "versions") return run("chat",{action, id:item.id}, r => { selected.value = r.versions; });
+      let text;
+      if (action !== "forget") {
+        text = prompt(shared ? "Эту запись увидят все домашние. Проверь текст перед передачей." :
+          "Личное решение. Сохранится до удаления.", item.text);
+        if (!text?.trim()) return;
+      }
+      run("chat", {action,text,confirm:shared,id:item.id,message:item.id || 0,topic:Math.max(0,desk.id)}, () => {
+        selected.value = null;
+        desk.results = null;
+        if (desk.tab === "message") close();
+        toast(action === "forget" ? "Решение удалено" : shared ? "Передано дому" : "Решение сохранено");
+      });
+    }
+    function message(action) {
+      const item = desk.quote;
+      if (action === "task") return showDesk("tasks", item.text);
+      if (action === "copy") { copyText(item.text); close(); return; }
+      if (action === "reply") {
+        if (store.chatDraft && !confirm("Заменить текущий черновик?")) return;
+        store.chatDraft = "По поводу «" + item.text.slice(0,300) + "» — ";
+        close();
+        nextTick(() => document.querySelector(".chat-input input")?.focus());
+        return;
+      }
+      decide(action,item);
+    }
+    function task(button, card={}) {
+      const { action, step, field } = button;
+      let value;
+      if (field) {
+        value = prompt(field);
+        if (!value?.trim()) return;
+      }
+      if (button.confirm && !confirm(button.label + (value ? " → " + value : "") + "?\n" +
+          card.lines.join("\n") + (card.kind === "draft" ? "\nЭти шаги станут общими." : ""))) return;
+      if (action === "delete_template" && !confirm("Удалить общий шаблон?")) return;
+      run("tasks", { action, step, kind:card.kind, id:card.id, rev:card.rev, value, text:desk.task,
+          skip_shopping:!!button.skip }, () => {
+        if (action === "preview") desk.task = "";
+        attention.value = false;
+        if (["preview","use"].includes(action)) modal.value.querySelector(".desk-body").scrollTop = 0;
+      });
+    }
+    function search() {
+      if (!desk.query.trim()) { desk.results = null; return; }
+      run("chat", {action:"search",query:desk.query}, out => desk.results = out.results);
+    }
+    function source(d) {
+      const t = desk.topics.find(t => t.id === d.topic);
+      if (t && d.message) switchTopic(t.id,t.title,d.message);
+      else if (!d.topic && d.message) switchTopic(0, "", d.message);
+    }
+    return { modal,desk,store,archived,attention,selected,title,date,close,load,copyText,showDesk,topic,switchTopic,decide,message,task,search,source };
+  },
+  template: `
+  <dialog ref="modal" class="desk-modal" :aria-label="title" @cancel.prevent="close" @click.self="close">
+    <div class="desk-head"><h2>{{ title }}</h2><button class="btn tiny" @click="close">Закрыть</button></div>
+    <div class="desk-body">
+      <p v-if="desk.error" role="alert" class="err">{{desk.error}}</p>
+      <template v-if="desk.tab==='topics'">
+        <form class="row" @submit.prevent="search"><input type="search" v-model="desk.query" placeholder="Темы, решения, заметки" maxlength="300" aria-label="Поиск по темам" @input="desk.results=null"><button class="btn tiny">Найти</button></form>
+        <section v-if="desk.results"><p v-if="!desk.results.length">Совпадений нет</p>
+          <article class="desk-item" v-for="(r,i) in desk.results" :key="i"><b>{{r.title}}</b>
+          <p>{{r.body}}</p><button class="btn tiny" @click="copyText(r.body||r.title)">Копировать</button>
+          <button class="btn tiny" @click="showDesk('tasks',r.body||r.title)">Сделать поручением</button>
+          <button v-if="r.message" class="btn tiny" @click="source(r)">Открыть источник</button></article>
+        </section>
+        <div class="row">
+          <button class="btn tiny primary" v-if="!store.snapshot.settings.chat_private" @click="topic('create')">Новая тема</button>
+          <button class="btn tiny" @click="switchTopic(0)">Быстрый чат</button>
+          <button class="btn tiny" @click="switchTopic(-1)">Временный чат</button>
+        </div>
+        <p class="muted">Временный чат не сохраняется в истории. Текст может обрабатывать внешняя модель.</p>
+        <label class="check"><input type="checkbox" v-model="archived"> Показать архив</label>
+        <article class="desk-item" v-for="t in desk.topics.filter(x=>!!x.archived===archived)" :key="t.id">
+          <div class="row"><button class="btn tiny" v-if="!t.archived" @click="switchTopic(t.id,t.title)">{{t.pinned?'★ ':''}}{{t.title}}</button><b v-else>{{t.title}}</b>
+          <details><summary>Действия</summary><div class="row">
+          <button class="btn tiny" @click="topic('rename',t)">Переименовать</button>
+          <button class="btn tiny" @click="topic('pin',t)">{{t.pinned?'Открепить':'Закрепить'}}</button>
+          <button class="btn tiny" @click="topic('archive',t)">{{t.archived?'Вернуть':'В архив'}}</button>
+          <button class="btn tiny danger" @click="topic('delete',t)">Удалить</button></div></details></div>
+        </article>
+        <h3>Личные решения</h3>
+        <p class="muted" v-if="!desk.decisions.length">Открой действия под сообщением и выбери «Запомнить решение».</p>
+        <article v-for="d in desk.decisions" :key="'d'+d.id" class="desk-item">
+          <small>{{date(d.created)}}</small><p>{{d.text}}</p>
+          <div class="row"><button v-if="d.message" class="btn tiny" @click="source(d)">Источник</button>
+          <small v-else>Без источника</small>
+          <button class="btn tiny" @click="decide('revise',d)">Исправить</button>
+          <button class="btn tiny" @click="decide('versions',d)">Редакции</button>
+          <button class="btn tiny danger" @click="decide('forget',d)">Забыть</button></div>
+          <div v-if="selected?.[0]?.id===d.id"><p v-for="v in selected" :key="v.id">{{date(v.created)}} · {{v.text}}</p></div>
+        </article>
+      </template>
+      <template v-else-if="desk.tab==='message'">
+        <p class="desk-preview">{{desk.quote.text}}</p>
+        <div class="row"><button v-for="(name,op) in {copy:'Копировать',reply:'Ответить',remember:'Запомнить решение',note:'В общие заметки',share:'В память дома',task:'Сделать поручением'}" :key="op" class="btn tiny" @click="message(op)">{{name}}</button></div>
+      </template>
+      <template v-else>
+        <form @submit.prevent="task({action:'preview'})">
+          <button type="button" class="btn tiny desk-refresh" @click="load">Обновить список</button>
+          <label>Новое поручение<textarea rows="3" maxlength="1000" v-model="desk.task" placeholder="Убери кухню и коридор, после уборки напомни вынести мусор"></textarea></label>
+          <div class="row"><button class="btn primary tiny" :disabled="desk.busy||!desk.task.trim()">Показать шаги</button>
+          <label class="check"><input type="checkbox" v-model="attention"> Требует внимания</label></div>
+        </form>
+        <p class="muted">Черновик виден только тебе. Устройства запустятся после подтверждения. Отмена оставшихся шагов не останавливает уже начатое действие.</p>
+        <article v-for="p in desk.plans.filter(x=>!attention||x.status==='Требует внимания')" :key="p.kind+p.id" class="desk-item">
+          <b>{{p.label}}</b> · {{p.status}}<p class="muted">{{p.summary}}</p>
+          <div v-for="(line,i) in p.lines" :key="i">{{line}}</div>
+          <div class="row"><button v-for="b in p.actions" :key="b.action+b.step" class="btn tiny" :class="{primary:b.action==='confirm'}" :disabled="desk.busy" @click="task(b,p)">{{b.label}}</button></div>
+        </article>
+        <h3 v-if="desk.templates.length">Шаблоны дома</h3>
+        <div v-for="t in desk.templates" :key="t.id" class="desk-item">{{t.name}}<div class="row">
+        <button class="btn tiny" @click="task({action:'use'},t)">В черновик</button>
+        <button class="btn tiny" @click="task({action:'use',skip:true},t)">Без покупок</button>
+        <button class="btn tiny danger" @click="task({action:'delete_template'},t)">Удалить</button></div></div>
+      </template>
+    </div>
+  </dialog>`
+};
+
 const chatView = {
   setup() {
     const effort = computed(() => store.savingEffort ?? store.snapshot?.settings?.chat_reasoning);
@@ -644,15 +966,7 @@ const chatView = {
         if (session === store.chatSession) store.savingEffort = null;
       }
     }
-    function responder(r) {
-      if (r.source === "DeepSeek Flash") {
-        const level = FLASH_LEVELS[r.reasoning_effort];
-        if (!level) return r.source;
-        const detail = r.reasoning_effort === "none" ? "без рассуждений" : level.toLowerCase() + " уровень";
-        return r.source + " · " + detail;
-      }
-      return r.source === "Qwen4" ? "Qwen4 · резерв" : r.source || "Колонка";
-    }
+    const responder = dialogName;
     const draft = computed({ get: () => store.chatDraft, set: (value) => { store.chatDraft = value; } });
     const input = ref(null);
     const log = ref(null);
@@ -685,12 +999,14 @@ const chatView = {
       const current = log.value;
       if (!current) return;
       // Focus stays in the conversation when its temporary navigation button disappears.
+      desk.changed=false;
       current.focus({ preventScroll: true });
       current.scrollTop = current.scrollHeight;
       syncLatest();
     }
     onMounted(() => {
       followLog(true);
+      if (capable()) getPage();
       if (typeof ResizeObserver !== "undefined" && log.value) {
         observer = new ResizeObserver(syncLatest);
         observer.observe(log.value);
@@ -722,6 +1038,7 @@ const chatView = {
       const session = store.chatSession;
       store.chatFailure = null;
       store.askBusy = true;
+      ++pageRead;
       const ask = { ctrl: new AbortController(), sayOut: store.sayOut, effort: effort.value };
       activeAsk = ask;
       const start = performance.now();
@@ -734,15 +1051,36 @@ const chatView = {
         const stream = typeof ReadableStream !== "undefined" && typeof TextDecoder !== "undefined";
         const payload = { text, say_out: ask.sayOut, reasoning_effort: ask.effort, stream };
         const thinking = ask.effort && ask.effort !== "none";
-        const r = await api("ask", payload, thinking ? 360000 : 120000, ask.ctrl, (delta) => {
+        const timeout = thinking ? 360000 : 120000;
+        if (capable()) {
+          ask.rid = Array.from(crypto.getRandomValues(new Uint32Array(4)), n => n.toString(16).padStart(8,"0")).join("");
+          payload.request_id = ask.rid;
+          payload.topic = Math.max(0,desk.id);
+          payload.temporary = desk.id < 0 || store.snapshot.settings.chat_private;
+          if (payload.temporary) payload.recent = store.messages.slice(-9,-1).map(m=>({role:m.role,content:m.text}));
+        }
+        let after = 0, r;
+        const append = delta => {
+          if (delta.seq && delta.seq <= after) return;
+          if (delta.seq) after = delta.seq;
           if (activeAsk !== ask || store.chatSession !== session) return;
           if (!store.partialAnswer) {
             store.partialAnswer = { role: "assistant", label: responder(delta), text: "" };
           }
           store.partialAnswer.text += delta.text;
-        });
+        };
+        try { r = await api("ask", payload, timeout, ask.ctrl, append); }
+        catch (e) {
+          if (e.status || !ask.rid || payload.temporary || activeAsk !== ask || ask.ctrl.signal.aborted) throw e;
+          r = await api("chat", {action:"resume",request_id:ask.rid,after}, timeout, ask.ctrl, append);
+        }
         if (activeAsk !== ask || store.chatSession !== session) return;
-        store.messages.push({ role: "assistant", label: responder(r), text: r.answer || "Ответ пуст." });
+        store.messages.push({ role: "assistant", label: responder(r), text: r.answer || "Ответ пуст.",
+          id:r.message_id, sources:r.sources, created:Date.now()/1000 });
+        if (r.message_id) {
+          const question = store.messages[store.messages.length-2];
+          if (question?.role === "user" && question.text === text) question.id = r.message_id-1;
+        }
         if (ask.sayOut && store.sayOut && !r.spoken) speak(r.speech ?? r.answer);
       } catch (e) {
         if (activeAsk !== ask || store.chatSession !== session) return;
@@ -759,7 +1097,7 @@ const chatView = {
     function saveSayOut() {
       try { localStorage.setItem("say_out", store.sayOut ? "1" : "0"); } catch (e) { /* приватный режим */ }
     }
-    return { store, draft, input, log, noVoice, prompts, prefill, send, cancelAsk, saveSayOut,
+    return { store, desk, capable, showDesk, switchTopic, getPage, richText, copyText, draft, input, log, noVoice, prompts, prefill, send, cancelAsk, saveSayOut,
       awayFromLatest, jumpToLatest, syncLatest, effort, levels: FLASH_LEVELS, changeEffort };
   },
   template: `
@@ -776,11 +1114,22 @@ const chatView = {
           </select>
         </label>
       </header>
+      <div class="desk-bar row" v-if="capable()">
+        <button type="button" class="btn tiny" @click="showDesk('topics')">Темы · {{store.snapshot.settings.chat_private ? 'Без истории' : desk.title}}</button>
+        <button type="button" class="btn tiny" @click="showDesk('tasks',draft || desk.task)">Поручения</button>
+      </div>
       <div ref="log" id="conversationLog" class="chat-log" role="log" tabindex="0"
            aria-label="История разговора" aria-live="polite" @scroll.passive="syncLatest">
-        <div v-for="(m, i) in store.messages" :key="i" class="bubble" :class="m.role">
+        <button class="btn tiny" v-if="desk.more" :disabled="store.askBusy" @click="getPage({older:true})">Показать предыдущие</button>
+        <div v-for="(m, i) in store.messages" :key="m.key || i" class="bubble" :class="m.role">
           <span v-if="m.role !== 'notice'" class="chat-speaker">{{ m.role === 'user' ? 'Ты' : m.label || 'Колонка' }}</span>
-          <div class="bubble-text">{{ m.text }}</div>
+          <div class="bubble-text" v-if="capable()"><template v-for="(part,k) in richText(m.text)" :key="k"><template v-if="part.code"><pre>{{part.text}}</pre><button class="btn tiny" @click="copyText(part.text)">Копировать код</button></template><template v-else v-for="(s,j) in part.spans" :key="j"><a v-if="j%2" :href="s" target="_blank" rel="noopener noreferrer">{{s}}</a><template v-else>{{s}}</template></template></template></div>
+          <div v-else class="bubble-text">{{ m.text }}</div>
+          <button v-if="capable() && !m.interrupted && m.role!=='notice'" class="msg-actions" @click="desk.quote=m;showDesk('message')">{{m.created ? new Date(m.created*1000).toLocaleString('ru') + ' · ' : ''}}Действия …</button>
+          <template v-for="s in m.sources" :key="s.id">
+            <button v-if="s.message" class="btn tiny" @click="switchTopic(s.topic,'Источник',s.message)">Открыть источник</button>
+            <small v-else>Источник недоступен</small>
+          </template>
           <small v-if="m.interrupted" class="muted">{{ m.interrupted }}</small>
         </div>
         <div v-if="store.partialAnswer" class="bubble assistant generating" aria-live="off">
@@ -798,7 +1147,7 @@ const chatView = {
       </div>
       <div v-if="awayFromLatest" class="chat-jump-row">
         <button class="btn tiny chat-jump" type="button" aria-controls="conversationLog"
-                @click="jumpToLatest">К последним репликам <span aria-hidden="true">↓</span></button>
+                @click="jumpToLatest">{{desk.changed?'Есть новые сообщения':'К последним репликам'}} <span aria-hidden="true">↓</span></button>
       </div>
       <details class="chat-prompts">
         <summary>Примеры команд</summary>
@@ -1730,7 +2079,7 @@ const settingsView = {
     const saved = store.snapshot?.settings || {};
     const drafts = store.drafts;
     const values = reactive(drafts.settings || {
-      notifications: !!saved.notifications, private: !!saved.private,
+      notifications: !!saved.notifications, private: !!(saved.chat_private ?? saved.private), station: !!saved.station_private,
       quiet: !!saved.dnd, from: saved.dnd?.[0] ?? 23, to: saved.dnd?.[1] ?? 8,
       verbosity: saved.verbosity === "long" ? "long" : "short",
     });
@@ -1747,7 +2096,8 @@ const settingsView = {
       try {
         await api("settings", {
           notifications: sent.notifications,
-          private: sent.private,
+          ...(saved.workspace === 4 ? {chat_private:sent.private,
+            ...(store.role === "admin" && saved.station_private!=null ? {station_private:sent.station} : {})} : {private:sent.private}),
           dnd: sent.quiet ? [hour(sent.from, 23), hour(sent.to, 8)] : null,
           verbosity: sent.verbosity,
         });
@@ -1767,7 +2117,9 @@ const settingsView = {
       <label class="check"><input id="set-notifications" type="checkbox"
         v-model="values.notifications"> Сообщать о завершении уборки и проблемах устройств</label>
       <label class="check"><input id="set-private" type="checkbox"
-        v-model="values.private"> Не сохранять историю разговоров</label>
+        v-model="values.private"> {{store.snapshot.settings.workspace ? 'Не сохранять мои чаты' : 'Не сохранять историю разговоров'}}</label>
+      <label class="check" v-if="store.snapshot.settings.station_private!=null && store.role==='admin'">
+        <input type="checkbox" v-model="values.station"> Не сохранять голосовые разговоры дома</label>
       <label class="check"><input id="set-quiet" type="checkbox"
         v-model="values.quiet"> Обычные уведомления молчат в тихие часы</label>
       <div class="row">
@@ -2781,6 +3133,9 @@ const app = createApp({
         return new Intl.DateTimeFormat("ru-RU", { ...format, timeZone: "Europe/Moscow" }).format(now.value);
       }
     });
+    observeVisible(["chat"], async () => {
+      if (capable() && await reload(true)) await getPage();
+    });
     const sync = observeVisible(["items", "timers", "plans", "history", "memory"], () => reload(true));
     watch(() => store.screen, async (screen, previous) => {
       sync();
@@ -2799,7 +3154,7 @@ const app = createApp({
       title.tabIndex = -1;
       title.focus();
     }, { flush: "post" });
-    return { store, PANEL_VERSION, retry, content, showInfo, dark, toggleTheme, day };
+    return { store, desk, showDesk, capable, PANEL_VERSION, retry, content, showInfo, dark, toggleTheme, day };
   },
   mounted() { reload(); },
   template: `
@@ -2832,6 +3187,7 @@ const app = createApp({
           <button class="btn" @click="retry">Повторить</button>
         </div>
         <main ref="content" class="content" aria-label="Содержимое раздела">
+          <button v-if="capable() && ['home','plans'].includes(store.screen)" class="btn tiny desk-open" @click="showDesk('tasks')">{{store.snapshot.task_summary || 'Поручения и шаблоны'}}</button>
           <home-view v-if="store.screen === 'home'" />
           <chat-view v-else-if="store.screen === 'chat'" />
           <items-view v-else-if="store.screen === 'items'" />
@@ -2851,6 +3207,7 @@ const app = createApp({
           <about-view v-else-if="store.screen === 'about'" />
         </main>
       </div>
+      <workspace-view v-if="desk.tab" />
       <div v-if="store.message" class="toast" :class="{ err: store.isError }"
            role="status" aria-live="polite">{{ store.message }}</div>
     </div>`,
@@ -2860,6 +3217,7 @@ app.component("ui-icon", symbolIcon);
 app.component("station-art", stationArt);
 app.component("login-view", loginView);
 app.component("home-view", homeView);
+app.component("workspace-view", workspaceView);
 app.component("chat-view", chatView);
 app.component("items-view", itemsView);
 app.component("timers-view", timersView);

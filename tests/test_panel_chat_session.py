@@ -48,6 +48,92 @@ class PanelChatSession(unittest.TestCase):
     def tab(self, label):
         self.page.get_by_role("button", name=label, exact=True).click()
 
+    def test_workspace_geometry_and_read_position(self):
+        page = self.page
+        errors = []
+        page.on("pageerror", lambda e: errors.append(str(e)))
+        page.route("**/assistant/data", lambda route: route.fulfill(json={
+            "settings":{"workspace":4,"chat_epoch":0,"chat_private":False,"chat_reasoning":"low"},
+            "items":[],"jobs":[],"history":[],"role":"admin"}))
+        state = {"count":1,"error":False}
+
+        def task(route):
+            if state["error"]:
+                route.fulfill(status=503,json={"detail":"Нет связи"})
+                return
+            route.fulfill(json={"cards":[dict(kind="draft",id=i,rev="v",label=f"Черновик {i}",
+                status="Черновик",summary="Москва",lines=["Строка " * 6],
+                actions=[dict(action="replace",label="Изменить комнату",step=0,field="Новая комната")])
+                for i in range(state["count"])],"templates":[]})
+
+        def chat(route):
+            req = route.request.post_data_json
+            if req["action"]=="list":
+                route.fulfill(json={"topics":[dict(id=8,title="Гости",archived=0)],"decisions":[]})
+                return
+            end = req.get("before") or 65
+            route.fulfill(json={"messages":[dict(id=i,role="assistant",content=f"Текст {i} "+("пример "*15),
+                created=1700000000+i) for i in range(end-32,end)],"more":end>33})
+
+        page.route("**/assistant/chat",chat)
+        page.route("**/assistant/tasks",task)
+        for width,height in [(1280,900),(340,680)]:
+            page.set_viewport_size({"width":width,"height":height})
+            page.reload()
+            page.locator(".station-card").wait_for()
+            if width<500:
+                page.add_style_tag(content="html{font-size:21px}input,button,textarea{font-size:19px!important}")
+            self.tab("Чат")
+            page.locator(".chat-log .bubble").last.wait_for()
+            page.locator(".chat-input input").fill("Мой черновик")
+            page.locator(".desk-bar button").first.click()
+            page.get_by_text("Гости",exact=True).click()
+            page.locator(".chat-log .bubble").last.wait_for()
+            self.assertEqual(page.locator(".chat-input input").input_value(),"")
+            log=page.locator(".chat-log")
+            log.evaluate("n=>n.scrollTop=0")
+            row = page.locator(".bubble-text",has_text="Текст 33 ")
+            pos=row.bounding_box()["y"]-log.bounding_box()["y"]
+            self.tab("Показать предыдущие")
+            page.wait_for_function("document.querySelectorAll('.chat-log .bubble').length===64")
+            page.wait_for_timeout(100)
+            bounds=row.bounding_box()
+            self.assertAlmostEqual(bounds["y"]-log.bounding_box()["y"],pos,delta=1)
+            page.locator(".desk-bar button").first.click()
+            self.tab("Быстрый чат")
+            self.assertEqual(page.locator(".chat-input input").input_value(),"Мой черновик")
+            self.tab("Поручения")
+            modal=page.locator("dialog.desk-modal")
+            head=modal.locator(".desk-head")
+            area=modal.locator(".desk-body")
+            field=modal.locator("textarea")
+            field.focus()
+            field.fill("Не потерять")
+            expected=head.bounding_box()
+            for count,fail in [(1,False),(42,False),(42,True),(1,False)]:
+                state.update(count=count,error=fail)
+                page.locator(".desk-refresh").evaluate("btn=>btn.click()")
+                if fail:
+                    modal.get_by_text("Нет связи", exact=True).wait_for()
+                else:
+                    page.wait_for_function("n=>document.querySelectorAll('.desk-item').length===n",arg=count)
+                page.wait_for_timeout(120)
+                self.assertEqual(field.input_value(),"Не потерять")
+                self.assertEqual(head.bounding_box(),expected)
+                self.assertTrue(field.evaluate("e=>document.activeElement===e"))
+                self.assertLessEqual(area.evaluate("el=>el.scrollWidth-el.clientWidth"),1)
+                for direction in [1,1,-1,-1]:
+                    box=area.bounding_box()
+                    page.mouse.move(box["x"]+30,box["y"]+box["height"]*.55)
+                    page.mouse.wheel(0,direction*5000)
+                page.wait_for_timeout(180)
+                self.assertEqual(expected,head.bounding_box())
+                self.assertTrue(modal.get_by_text("Закрыть",exact=True).is_visible())
+            self.tab("Закрыть")
+            modal.wait_for(state="detached")
+            self.assertEqual(page.locator(".chat-input input").input_value(),"Мой черновик")
+        self.assertFalse(errors,errors)
+
     def test_station_updates_after_refresh_and_failure(self):
         page = self.page
         page.locator(".station-status", has_text="На связи").wait_for()

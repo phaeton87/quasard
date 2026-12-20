@@ -73,6 +73,8 @@ public final class ChatStreamTest {
         URL.setURLStreamHandlerFactory(protocol -> "mock".equals(protocol) ? new URLStreamHandler() {
             @Override protected URLConnection openConnection(URL url) {
                 calls++;
+                if (url.getPath().endsWith("/chat"))
+                    body = FIRST.replace("{","{\"seq\":1,") + NEXT.replace("{","{\"seq\":2,") + DONE;
                 return response = new Reply(url);
             }
         } : null);
@@ -101,6 +103,38 @@ public final class ChatStreamTest {
             } catch (Api.ApiException expected) {
                 check(calls == start + 1 && partial.toString().equals("Мы 🌍"));
             }
+        }
+        body = FIRST.replace("{","{\"seq\":1,");
+        partial.setLength(0);
+        int previous = calls;
+        Api.ChatRequest resume = new Api.ChatRequest(event -> partial.append(event.optString("text")));
+        String rid = "unique-request-123";
+        JSONObject options = new JSONObject().put("request_id",rid).put("topic",4);
+        api.ask("Переподключение",false,"high",resume,options);
+        check(calls == previous+2 && response.getURL().getPath().endsWith("/chat"));
+        check("resume".equals(response.payload().getString("action")) && response.payload().getInt("after")==1);
+        check(rid.equals(response.payload().getString("request_id")) && partial.toString().equals("Мы 🌍 здесь\n"));
+        check(!options.has("text") && !options.has("reasoning_effort"));
+        previous = calls;
+        partial.setLength(0);
+        body = FIRST.replace("{","{\"seq\":1,") + NEXT.replace("{","{\"seq\":3,") + DONE;
+        api.ask("Потеря кадра",false,null,
+                new Api.ChatRequest(e -> partial.append(e.optString("text"))), options);
+        check(calls == previous+2 && response.payload().getInt("after")==1);
+        check(partial.toString().equals("Мы 🌍 здесь\n"));
+        previous = calls;
+        partial.setLength(0);
+        body = FIRST + NEXT + DONE;
+        final Api.ChatRequest[] stopping = new Api.ChatRequest[1];
+        stopping[0] = new Api.ChatRequest(e -> {
+            partial.append(e.optString("text"));
+            stopping[0].cancel();
+        });
+        try {
+            api.ask("Остановить", false, null, stopping[0], options);
+            throw new AssertionError("Late reply accepted after stop");
+        } catch (Api.ApiException expected) {
+            check(calls == previous+1 && partial.toString().equals("Мы 🌍"));
         }
         Api.ChatRequest cancelled = new Api.ChatRequest(event -> { throw new AssertionError(); });
         cancelled.cancel();
