@@ -555,7 +555,10 @@ def router(assistant):
         password = str((await request.json()).get("password", ""))
         if not 6 <= len(password) <= 200:
             raise HTTPException(422, "Пароль от 6 символов")
+        if identity(request) != "acc:" + username:
+            raise HTTPException(401, "Сеанс панели изменился")
         _set_password(username, password)
+        hub.drafts.forget("acc:" + username)
         # Смена пароля гасит все прочие сеансы; свой оставляем, чтобы не выбивать самого пользователя.
         keep = request.cookies.get("assistant_session", "")
         with assistant.store.db:
@@ -1078,7 +1081,11 @@ def router(assistant):
 
     @api.post("/tasks")
     async def workspace_tasks(request: Request):
-        return await board.api(identity(request), await request.json())
+        owner = identity(request)
+        data = await request.json()
+        if identity(request) != owner:
+            raise HTTPException(401, "Сеанс панели изменился")
+        return await board.api(owner, data)
 
     @api.post("/plan")
     async def plan_action(request: Request):
@@ -1213,13 +1220,11 @@ def router(assistant):
                          + " · " + m["title"] for m in matches]
                 answer = "Сохранённые решения\n" + "\n".join(lines) if lines else "Сохранённых решений по этой теме не нашла."
                 return await finish_ask(request,data,device,text,answer,False,meta={"sources":matches})
-            if data.get("topic") and re.search(r"придут гости|к приходу гостей|когда .*законч|после уборки",text,re.I):
-                try:
-                    card = (await board.api(device, {"action":"preview","text":text}))["card"]
-                except HTTPException as e:
-                    return await finish_ask(request,data,device,text,e.detail,False)
-                return await finish_ask(request,data,device,text,
-                    "Черновик в «Поручениях». Проверь перед запуском.\n"+"\n".join(card["lines"]),False)
+            topic = data.get("topic", 0)
+            if topic:
+                answer = await hub.drafts.handle(board, device, request.cookies["assistant_session"], topic, text)
+                if answer is not None:
+                    return await finish_ask(request, data, device, text, answer, False)
         if data.get("topic") or data.get("temporary") or data["_private"]:
             from .assistant_math import calculate
             math = calculate(text)
@@ -1235,15 +1240,11 @@ def router(assistant):
         _ctx_now = assistant.store.context(device)
         dictating = _ctx_now.get("dialog") == device and _ctx_now.get("pending") in ("note_text", "schedule_label")
         batch = None if assistant.ringing.get(device) else command_chain.parse(text, assistant.tz)
-        if (data.get("_send") and not dictating and not _ctx_now.get("pending")
-                and ((batch and not batch.local) or re.search(r"придут гости|к приходу гостей|когда .*законч|после уборки", text, re.I))):
-            try:
-                card = (await board.api(device, {"action": "preview", "text": text}))["card"]
-            except HTTPException as exc:
-                answer = exc.detail
-            else:
-                answer = "Черновик в «Поручениях». Проверь перед запуском.\n" + "\n".join(card["lines"])
-            return await finish_ask(request, data, device, text, answer, False)
+        if data.get("_send") and not dictating and not _ctx_now.get("pending") and not assistant.ringing.get(device):
+            answer = await hub.drafts.handle(board, device, request.cookies["assistant_session"], 0, text,
+                                             batch=bool(batch and not batch.local))
+            if answer is not None:
+                return await finish_ask(request, data, device, text, answer, False)
         if batch and dictating:
             reply = assistant.dictated_chain(device, text, _ctx_now, device)
             return await finish_ask(request, data, device, text, reply.text, False)

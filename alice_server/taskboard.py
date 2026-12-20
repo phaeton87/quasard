@@ -12,7 +12,7 @@ from fastapi import HTTPException
 
 from .assistant_time import normal, when
 from .chat import bounded, conflict, number, rows
-from .vacuum import ROOM_ALIASES
+from .vacuum import ROOM_ALIASES, ROOM_LABELS
 
 
 def schema(db):
@@ -28,6 +28,9 @@ def schema(db):
 
 
 def due_at(text, tz):
+    from .assistant_plans import _rewrite_after_hour
+    from .assistant_time import WEEKDAYS
+
     if not text or text == "сейчас":
         return 0
     if re.fullmatch(r"\d{4}-\d\d-\d\d[T ]\d\d:\d\d", text):
@@ -38,94 +41,223 @@ def due_at(text, tz):
         except ValueError:
             pass
         raise HTTPException(422, "Укажи дату в будущем")
-    due, recurrence, _ = when(text, tz=tz)
-    if not due or recurrence or due <= time.time():
+    text = normal(text)
+    # Explicit clock times and «утра» override the colloquial evening default
+    # in _rewrite_after_hour. Keep its established «после восьми» = 20:00.
+    text = re.sub(r"\bпосле (?=\d|[а-я]+ (?:часов? )?(?:утра|ночи)\b)", "в ", text)
+    text = _rewrite_after_hour(re.sub(r"\bк ", "в ", text))
+    text = re.sub(r"\b(?:в|после) двенадцати\b", "в 12", text)
+    text = re.sub(r"\bв одиннадцати\b", "в 11", text)
+    text = re.sub(r"\b(?:в|после) часа?\b", "в 1", text)
+    dates = re.findall(r"\b(?:сегодня|завтра|послезавтра|" + "|".join(WEEKDAYS) + r")\b", text)
+    due, recurrence, rest = when(text, tz=tz)
+    if (
+        not due
+        or recurrence
+        or due <= time.time()
+        or rest not in ("", "час", "часа", "часов")
+        or len(dates) > 1
+        or re.search(r"\b(?:1[3-9]|2[0-3])(?::\d\d)? (?:часов )?утра\b", text)
+    ):
         raise HTTPException(422, "Уточни начало, например «завтра в 17:30»")
     return due
 
 
-def preview(text, tz):
-    from .assistant_plans import parse_clause, _rewrite_after_hour
+_CLEAN_VERB = r"(?:убери(?:сь)?|прибери|помой|вымой|пропылесось|пропылесоси)"
+_CLEAN_INFINITIVE = r"(?:убрать|помыть|вымыть|пропылесосить)"
+_DRAFT_VERB = (
+    rf"(?:{_CLEAN_VERB}|включи|выключи|поставь|почисти|очисти|напомни|добавь|запиши|купи|"
+    r"верни|отправь|скажи|сообщи|объяви|останови|запусти)\b"
+)
+_DRAFT_ACTION = rf"(?:{_DRAFT_VERB}|{_CLEAN_INFINITIVE}|напомнить|добавить|купить|после (?:серии|фильма|просмотра))\b"
+_CLEAN_END = r"\b(?:после уборки|по окончании уборки|(?:когда|как) (?:(?:он|пылесос|ты) )?закончи(?:шь|т)|когда уборка закончится)\b"
+_MOVIE_END = r"\b(?:после (?:серии|фильма|просмотра)|когда (?:она |он )?(?:закончится|досмотрю))\b"
 
-    t = normal(text).replace("ё", "е")
-    if re.search(r"\b(?:не|отмена|кроме|либо|или|если|никогда|каждый|каждую|ежедневно)\b", t):
-        raise HTTPException(422, "Выпиши только нужные действия, без отрицаний и условий")
-    t = re.sub(r"\b(?:нужно|надо)\s+", "", t)
-    guests = bool(re.search(r"\bгост(?:и|ей|ям)\b", t))
-    movie = bool(re.search(r"после (?:серии|фильма|просмотра)|когда (?:она |он )?(?:закончится|досмотрю)", t))
+
+def _preview_reminder(body):
+    from .assistant_time import interval_from
+
+    # The generic device parser looks for commands anywhere in a phrase.
+    # Reminder text is data, even when it contains «убрать лоток».
+    if not body or len(body) > 500 or re.search(rf"\b{_DRAFT_VERB}", body):
+        raise HTTPException(422, "Укажи один текст напоминания до 500 символов без других команд")
+    delay, rest = interval_from(body)
+    if delay:
+        body = normal(rest)
+    if not body or body.startswith("через "):
+        raise HTTPException(422, "Уточни текст и задержку напоминания")
+    return {"kind": "remind", "params": {"text": body, "delay": delay or 0}}
+
+
+def _preview_cinema(content, reminder):
+    before, _, after = re.split(f"({_MOVIE_END})", content, maxsplit=1)
+    before = re.sub(r"\b(?:а|и)$", "", before.strip(" ,.—-")).strip(" ,.—-")
+    after = after.strip(" ,.—-")
+    if after not in ("выключи телевизор", "выключи тв", "") or not (after or reminder):
+        raise HTTPException(422, "Уточни, что сделать после просмотра")
+    title = ""
+    if before:
+        m = re.fullmatch(r"включи (?:(?:следующую )?(?:непросмотренную )?серию(?: сериала)?|сериал)(?: (.+))?", before)
+        if not m or (m[1] and ("," in m[1] or re.search(rf"\b{_DRAFT_ACTION}", m[1]))):
+            raise HTTPException(422, "Уточни сериал или текущий просмотр")
+        title = m[1] or ""
+    return {"kind": "cinema", "params": {"title": title, "start": bool(before), "off": bool(after)}}
+
+
+def _preview_parts(content):
+    # A comma or «и» may join rooms, items or whole commands. Keep a dictated
+    # task such as «добавь в дела купить корм и убрать лоток» in the list.
+    for segment in re.split(r"\b(?:и |а )?(?:затем|потом|далее|после этого)\b", content):
+        segment = segment.strip(" ,.—-")
+        while True:
+            boundary = re.search(rf"(?:[,.] *(?:и |а )?| (?:и|а) )(?={_DRAFT_ACTION})", segment)
+            if not boundary or re.match(r"(?:добавь|добавить|запиши|купи(?:ть)?|скажи|сообщи|объяви)\b", segment):
+                yield segment
+                break
+            yield segment[: boundary.start()]
+            segment = segment[boundary.end() :]
+
+
+def _preview_actions(content):
+    from .assistant_plans import parse_clause
+    from .draft_edits import _add_items
+
     steps = []
-    label = "К приходу гостей" if guests else "Вечер кино" if movie else "Поручение"
-    t = re.sub(r"\b(?:убрать|убери в)\b", "убери", t)
-    t = re.sub(r"\b(?:напомнить|напомни мне)\b", "напомни", t)
-    t = re.sub(r"\b(?:добавить в покупки|купить|купи)\b", "добавь в покупки", t)
-    action = re.search(
-        r"\b(?:убери(?:сь)?|помой|вымой|пропылесось|включи|выключи|после серии|после фильма|"
-        r"поставь|почисти|очисти|напомни|добавь|верни|отправь|скажи|останови|запусти)\b",
-        t,
-    )
-    if not action:
-        raise HTTPException(422, "Назови действие, например «Убери кухню, потом спальню»")
-    head, content = t[: action.start()].strip(" ,."), t[action.start() :]
-    due = deadline = 0
-    timing = "start"
-    if re.search(r"\bк\s+", head):
-        deadline = due_at(re.sub(r"\bк\s+", "в ", head), tz)
-        timing = "deadline"
-    elif head and head not in ("сначала", "пожалуйста", "сейчас"):
-        timing = "after" if "после " in head else "start"
-        due = due_at(_rewrite_after_hour(head), tz)
-    reminder = re.search(r"\bнапомни\s+(.+)$", content)
-    if reminder:
-        content = content[: reminder.start()]
-    content = re.sub(
-        r"\b(?:а |и )?(?:когда (?:она |он )?закончи(?:шь|т|тся)|после (?:этого|уборки|фильма|серии|просмотра))\b", " ", content
-    ).strip(" .,—-")
-    if movie:
-        title = re.search(r"(?:сериала?|фильм)\s+[«\"]?(.+?)(?:[»\"]|,| и выключи|$)", content)
-        series = title[1].strip() if title else ""
-        steps.append(
-            {
-                "kind": "cinema",
-                "params": {"title": series, "start": "включи" in content, "off": bool(re.search(r"выключи (?:телевизор|тв)", content))},
-            }
-        )
-    else:
-        parts = re.split(
-            r"\s*(?:[,;.]+|\b(?:затем|потом|далее)\b|\bи (?=(?:добавь|выключи|включи|убери|поставь|почисти|помой|пропылесось|отправь|верни)))\s*",
-            content,
-        )
-        mode = None
-        for part in parts:
-            part = re.sub(r"^(?:и|а) ", "", part.strip()).strip()
-            if not part:
-                continue
-            if m := re.fullmatch(r"добавь в (покупки|дела|список покупок) (.+)", part):
-                for title in re.split(r"\s+и\s+", m[2]):
-                    steps.append({"kind": "todo" if m[1] == "дела" else "shopping", "params": {"text": bounded(title)}})
+    mode = None
+    for part in _preview_parts(content):
+        part = re.sub(r"^(?:(?:и|а|сначала|сперва|пожалуйста) )+", "", part.strip(" ,.—-"))
+        if not part:
+            raise HTTPException(422, "Назови следующий шаг")
+        if m := re.fullmatch(r"(?:(?:добавь|добавить|запиши) в (покупки|дела|список покупок|список дел)|купи(?:ть)?):? (.+)", part):
+            if m[1] in ("дела", "список дел"):
+                if re.search(rf"\b(?:{_DRAFT_VERB}|разблокируй|открой|уничтожь|удали|закрой)\b", m[2]):
+                    raise HTTPException(422, "Уточни список дел без дополнительных команд")
+                for title in re.split(r", *(?:и )?| и ", m[2]):
+                    steps.append({"kind": "todo", "params": {"text": bounded(title)}})
+            else:
+                _add_items(steps, "покупки", m[2])
+            mode = None
+            continue
+        # parse_clause also handles free-form speech and can match a substring.
+        # Only allow whole device commands in a reviewable, executable draft.
+        if re.fullmatch(
+            r"(?:(?:убери|убрать|почисти|очисти) лоток|запусти (?:чистку|очистку) лотка|лоток|пылесос на базу|"
+            r"(?:отправь|верни|поставь) (?:робота? )?пылесос (?:на )?(?:базу|зарядку|домой)|"
+            r"(?:включи|выключи|останови) телевизор|(?:останови|выключи) музыку|поставь (?:музыку )?на паузу)",
+            part,
+        ):
+            step = parse_clause(part.replace("убрать лоток", "убери лоток"))
+            if step and step["kind"] in ("lotok", "tv", "music_pause", "vacuum_dock"):
+                steps.append(step)
                 mode = None
                 continue
-            if m := re.fullmatch(r"(?:(убери|помой|вымой|пропылесось) )?([а-я ]+)", part):
-                rooms = m[2].split(" и ")
-                if (m[1] or mode) and all(r in ROOM_ALIASES for r in rooms):
-                    mode = ("mop" if m[1] in ("помой", "вымой") else "vacuum") if m[1] else mode
-                    for room in rooms:
-                        steps.append({"kind": "vacuum", "params": {"room": ROOM_ALIASES[room], "mode": mode}})
-                    continue
+        if m := re.fullmatch(r"(?:скажи|сообщи|объяви) (.+)", part):
+            if re.search(rf"\b{_DRAFT_VERB}", m[1]):
+                raise HTTPException(422, "Уточни текст объявления")
+            steps.append({"kind": "notify", "params": {"text": m[1]}})
             mode = None
-            step = parse_clause(part)
-            if not step or step["kind"] in ("vacuum", "wait_vacuum"):
+            continue
+        if m := re.fullmatch(r"отправь (?:робота )?пылесос (?:(мыть|пылесосить) )?(.+)", part):
+            mode = "mop" if m[1] == "мыть" else "vacuum"
+            part = m[2]
+        elif m := re.fullmatch(rf"({_CLEAN_VERB}|{_CLEAN_INFINITIVE}) (?:(?:сначала|сперва) )?(.+)", part):
+            mode = "mop" if m[1] in ("помой", "вымой", "помыть", "вымыть") else "vacuum"
+            part = m[2]
+        for room in re.split(r", *(?:и )?| и ", part):
+            room = re.sub(r"^(?:в|на) ", "", room.strip())
+            if not mode or room not in ROOM_ALIASES:
                 raise HTTPException(422, "Уточни шаг «" + part[:90] + "»")
-            steps.append(step)
-    if reminder and len(reminder[1]) > 500:
-        raise HTTPException(422, "Сократи текст напоминания до 500 символов")
+            steps.append({"kind": "vacuum", "params": {"room": ROOM_ALIASES[room], "mode": mode}})
+    return steps
+
+
+def preview(text, tz):
+    t = normal(text.replace(";", ","))
+    if re.search(
+        r"\b(?:не|нет|отмена|отмени|отбой|кроме|либо|или|если|никогда|каждый|каждую|ежедневно|"
+        r"вместо|передумал[аи]?|нельзя|точнее|лучше|возможно|параллельно|одновременно)\b",
+        t,
+    ):
+        raise HTTPException(422, "Выпиши только нужные действия, без отрицаний и условий")
+    action = re.search(rf"\b{_DRAFT_ACTION}", t)
+    if not action:
+        raise HTTPException(422, "Назови действие, например «Убери кухню, потом спальню»")
+    head, content = t[: action.start()], t[action.start() :]
+    guests = bool(re.search(r"\bгост(?:и|ей|ям)\b", head))
+    head = re.sub(r"\b(?:нужно|надо|сначала|сперва|пожалуйста|придут гости|гости придут)\b", " ", head)
+    head = re.sub(r"^на (?=завтра\b|послезавтра\b|сегодня\b)", "", normal(head))
+    due = deadline = 0
+    timing = "start"
+    if re.search(r"\bк ", head):
+        deadline = due_at(head, tz)
+        timing = "deadline"
+    elif head:
+        timing = "after" if "после " in head else "start"
+        due = due_at(head, tz)
+
+    reminder = re.search(r"\bнапомни(?:ть)?(?: мне)?\b", content)
+    final = None
     if reminder:
-        step = parse_clause("напомни " + reminder[1])
-        if not step:
-            raise HTTPException(422, "Укажи текст напоминания")
-        steps.append(step)
+        final = _preview_reminder(content[reminder.end() :].strip(" ,.—-"))
+        content = content[: reminder.start()].strip(" ,.—-")
+        content = re.sub(r"\b(?:и |а )?(?:затем|потом|далее|после этого|и|а)$", "", content).strip(" ,.—-")
+
+    movie = bool(re.search(_MOVIE_END, content))
+    if movie:
+        steps = [_preview_cinema(content, final)]
+    else:
+        finished = re.search(_CLEAN_END, content)
+        if finished:
+            before = re.sub(r"\b(?:и|а)$", "", content[: finished.start()].strip(" ,.—-")).strip(" ,.—-")
+            after = content[finished.end() :].strip(" ,.—-")
+            steps = _preview_actions(before)
+            if not any(s["kind"] == "vacuum" for s in steps):
+                raise HTTPException(422, "Сначала укажи комнаты для уборки")
+            if after:
+                following = _preview_actions(after)
+                if any(s["kind"] in ("shopping", "todo") for s in following):
+                    raise HTTPException(422, "Покупки и дела добавляются сразу при подтверждении")
+                steps.extend(following)
+            elif not final:
+                raise HTTPException(422, "Уточни действие после уборки")
+        else:
+            steps = _preview_actions(content) if content else []
+    if final:
+        steps.append(final)
     if not steps or len(steps) > 12:
         raise HTTPException(422, "В поручении должно быть от 1 до 12 шагов")
+    label = "К приходу гостей" if guests else "Вечер кино" if movie else "Поручение"
     return {"label": label, "due": due, "deadline": deadline, "timing": timing, "steps": steps}
+
+
+def spoken_room(params):
+    room = ROOM_LABELS.get(params.get("room") or "все", "").partition(" ")[2]
+    if not room:
+        return "Уборка"
+    return ("Помыть " if params.get("mode") == "mop" else "Пропылесосить ") + room
+
+
+def spoken_step(step):
+    from .assistant_time import say_duration
+
+    params = step["params"]
+    if step["kind"] == "vacuum":
+        return spoken_room(params)
+    if step["kind"] == "remind" and params.get("delay"):
+        return "Напомнить через " + say_duration(params["delay"], accusative=True) + " " + params["text"]
+    return description(step).replace(" · ", " ")
+
+
+def spoken_due(ts, tz):
+    from .assistant_time import say_due
+
+    zone = ZoneInfo(tz)
+    days = (datetime.fromtimestamp(ts, zone).date() - datetime.fromtimestamp(time.time(), zone).date()).days
+    day, _, clock = say_due(ts, tz).partition(", ")
+    if 0 <= days <= 2:
+        day = ("сегодня", "завтра", "послезавтра")[days]
+    clock = clock.replace("в ноль часов ноль минут", "в полночь").removesuffix(" ноль минут")
+    return day + " " + clock
 
 
 def description(s):
@@ -187,7 +319,12 @@ class Board:
         self.db = self.store.db
         self.tz = assistant.tz
 
-    def draft(self, owner, home, payload, previous=None):
+    def draft(self, owner, home, payload, previous=None, *, undo=False):
+        if previous is not None and not undo:
+            prior = json.loads(previous["payload"])
+            history = prior.pop("_history", [])
+            prior.pop("difference", None)
+            payload = dict(payload, _history=history[-4:] + [prior])
         if payload["deadline"] and payload["due"] and payload["due"] >= payload["deadline"]:
             raise HTTPException(422, "Начало должно быть раньше срока")
         with self.db:
@@ -195,12 +332,28 @@ class Board:
             values = (nonce, json.dumps(payload, ensure_ascii=False), time.time() + 1800)
             if previous is not None:
                 tid = previous["id"]
-                self.db.execute("UPDATE task_drafts SET nonce=?,payload=?,expires=?,rev=rev+1 WHERE id=?", (*values, tid))
+                saved = self.db.execute(
+                    """UPDATE task_drafts SET nonce=?,payload=?,expires=?,rev=rev+1
+                       WHERE id=? AND owner=? AND home=? AND nonce=? AND expires>? AND plan IS NULL""",
+                    (*values, tid, owner, home, previous["nonce"], time.time()),
+                )
+                if not saved.rowcount:
+                    conflict()
             else:
                 tid = self.db.execute(
                     "INSERT INTO task_drafts(owner,home,nonce,payload,expires) VALUES (?,?,?,?,?)", (owner, home, *values)
                 ).lastrowid
         return self.view_draft(self.db.execute("SELECT * FROM task_drafts WHERE id=?", (tid,)).fetchone())
+
+    def current_draft(self, owner, draft_id):
+        home, _ = self.store.household(owner)
+        row = self.db.execute(
+            "SELECT * FROM task_drafts WHERE id=? AND owner=? AND home=? AND expires>? AND plan IS NULL",
+            (draft_id, owner, home, time.time()),
+        ).fetchone()
+        if not row:
+            raise HTTPException(409, "Черновик больше недоступен. Проверь список поручений.")
+        return self.view_draft(row)
 
     def view_draft(self, row):
         p = json.loads(row["payload"])
@@ -220,6 +373,9 @@ class Board:
             caption += " · " + p["difference"]
         if any(s["kind"] == "cinema" for s in p["steps"]):
             caption += " · Emby может не отличить остановку от конца. Тогда потребуется подтверждение."
+        actions.insert(0, action("Изменить фразой", "revise", field="Например, замени коридор на спальню"))
+        if p.get("_history"):
+            actions.insert(1, action("Отменить последнюю правку", "undo"))
         actions.append(action("Назначить начало", "schedule", field="Когда начать, например завтра в 18:30"))
         if p["due"] or not p["deadline"]:
             actions.insert(0, action("Подтвердить и передать дому", "confirm", confirm=True))
@@ -265,7 +421,15 @@ class Board:
                     self.db.execute("UPDATE plan_steps SET status='done',finished=?,result='Добавлено' WHERE id=?", (now, sid))
                 else:
                     previous = sid
-            self.db.execute("UPDATE task_drafts SET plan=?,payload='{}' WHERE id=?", (pid, row["id"]))
+            committed = self.db.execute(
+                """UPDATE task_drafts SET plan=?,payload='{}'
+                   WHERE id=? AND owner=? AND home=? AND nonce=? AND plan IS NULL AND expires>?""",
+                (pid, row["id"], row["owner"], home, row["nonce"], time.time()),
+            )
+            if not committed.rowcount:
+                # Another writer consumed or replaced the revision after our read.
+                # Roll back the new plan, its steps and immediate list changes together.
+                conflict()
         return pid
 
     def card(self, p):
@@ -398,10 +562,29 @@ class Board:
                 return {"ok": True, "plan": self.commit(row, home)}
             if op == "discard":
                 with self.db:
-                    self.db.execute("DELETE FROM task_drafts WHERE id=?", (ident,))
+                    removed = self.db.execute(
+                        "DELETE FROM task_drafts WHERE id=? AND owner=? AND home=? AND nonce=? AND plan IS NULL",
+                        (ident, owner, home, row["nonce"]),
+                    )
+                    if not removed.rowcount:
+                        conflict()
                 return {"ok": True}
-            if op == "schedule":
-                payload["due"] = due_at(bounded(data.get("value")), self.tz) or now
+            if op == "undo":
+                history = payload.get("_history")
+                if not history:
+                    raise HTTPException(422, "Нет предыдущей правки")
+                payload = dict(history[-1], _history=history[:-1], difference="Последняя правка отменена")
+                return {"ok": True, "card": self.draft(owner, home, payload, row, undo=True)}
+            if op == "revise":
+                from .draft_edits import revise
+
+                payload = revise(payload, bounded(data.get("value"), 500), self.tz)
+                if not payload:
+                    raise HTTPException(422, "Уточни правку, например «замени коридор на спальню»")
+            elif op == "schedule":
+                start = due_at(bounded(data.get("value")), self.tz) or now
+                payload["difference"] = "Начало изменено с " + stamp(payload["due"], self.tz) if payload["due"] else "Начало назначено"
+                payload["due"] = start
                 payload["timing"] = "start"
             elif op in ("drop", "replace", "only"):
                 old = [description(s) for s in payload["steps"]]
@@ -633,32 +816,53 @@ async def voice(assistant, device, text, dialog):
     from .assistant_plans import date_only_due
 
     t = normal(text).strip(" ,.?!").replace("ё", "е")
-    movie = bool(
-        re.match(r"^(?:включи .*сери[юа]|после (?:серии|фильма))", t)
-        and re.search(r"после (?:серии|фильма|просмотра)|когда (?:она |он )?(?:закончится|досмотрю)", t)
-        and re.search(r"выключи (?:телевизор|тв)|напомни", t)
-    )
-    if not movie and not re.search(
+    from . import task_dialogue, task_status
+
+    if report := task_status.report(assistant, device, text, spoken=True):
+        return report
+    source = task_dialogue.requested(text)
+    op = task_dialogue.operation(text)
+    if source is None and not op and not re.search(
         r"гост|пропусти|как в прошлый раз|следующие шаги|задани|поручени|^продолжи$|^а что с ним$|"
-        r"вместо этого|оставь только|черновик",
+        r"вместо этого|оставь только|черновик|^(?:да|нет|подтверждаю|запускай|отмена)$",
         t,
     ):
         return None
     store = assistant.store
     board = Board(assistant)
     ctx = store.context(device, ttl=90)
+    if not ctx and op and source is None and dialog:
+        # The conversation outlives its approval window. Never reinterpret
+        # an expired edit as a change to a live plan or the shopping list.
+        recent = store.context(device)
+        if recent.get("dialog") == dialog and recent.get("work_draft"):
+            return "Время голосовой правки истекло. Создай новое поручение."
     if ctx.get("pending"):
         return None
     focus = ctx.get("work_id") if dialog and ctx.get("dialog") == dialog else None
     draft = ctx.get("work_draft") if dialog and ctx.get("dialog") == dialog else None
 
+    if op == "unsafe":
+        if draft:
+            store.set_context(device, dialog=dialog, work_draft=draft)
+            return "Ничего не меняю. Сначала скажи «покажи черновик»."
+        return "Ничего не меняю. Проверь шаги в панели."
+
     def offer(card):
         store.set_context(device, dialog=dialog, work_draft=card["id"], nonce=card["rev"])
-        return (
-            ("Черновик. " + ". ".join(card["lines"]) + ". " + card["summary"] + ". Для запуска скажи «подтверди поручение».")
-            if any(b["action"] == "confirm" for b in card["actions"])
-            else ("Черновик. " + ". ".join(card["lines"]) + ". Назови начало, например «начни задание завтра в шесть».")
-        )
+        row = store.db.execute("SELECT payload FROM task_drafts WHERE owner=? AND id=?", (device, card["id"])).fetchone()
+        payload = json.loads(row[0])
+        lines = [spoken_step(step) for step in payload["steps"]]
+        answer = "Черновик. " + ". ".join(lines) + "."
+        if deadline := payload["deadline"]:
+            answer += " Крайний срок — " + spoken_due(deadline, board.tz) + ". Длительность неизвестна."
+            if not payload["due"]:
+                return answer + " Когда начать? Например, скажи «начни завтра в шесть вечера»."
+        if start := payload["due"]:
+            answer += " Начало " + spoken_due(start, board.tz) + (" или позже." if payload["timing"] == "after" else ".")
+        else:
+            answer += " Начало сразу после подтверждения."
+        return answer + " Для запуска скажи «подтверди поручение»."
 
     try:
         if re.fullmatch(r"(?:собери|сделай|подготовь) как в прошлый раз(?:,? (?:только )?без покупок)?", t):
@@ -667,23 +871,45 @@ async def voice(assistant, device, text, dialog):
                 return "Пока нет сохранённых общих шаблонов."
             out = await board.api(device, dict(action="use", id=template[0], skip_shopping="без покупок" in t))
             return offer(out["card"])
-        if movie or ("придут гости" in t and re.search(r"\b(?:убрать|убери|купить|помой)\b", t)):
-            return offer((await board.api(device, dict(action="preview", text=text)))["card"])
-        if draft:
-            req = dict(kind="draft", id=draft, rev=ctx["nonce"])
-            if t in ("подтверди поручение", "подтверди задание", "удали черновик"):
+        if source is not None:
+            if draft:
                 store.set_context(device)
-                op = "discard" if "удали" in t else "confirm"
-                result = await board.api(device, dict(req, action=op))
+            if not source:
+                return "Назови шаги, например «составь поручение, завтра в шесть вечера убери кухню»."
+            return offer((await board.api(device, dict(action="preview", text=source)))["card"])
+        if draft:
+            rev = ctx.get("nonce")
+            if op in ("confirm", "discard"):
+                if not rev:
+                    return "Сначала скажи «покажи черновик» и проверь шаги."
+                try:
+                    result = await board.api(device, dict(kind="draft", id=draft, rev=rev, action=op))
+                except HTTPException as error:
+                    if error.status_code == 409:
+                        store.set_context(device, dialog=dialog, work_draft=draft)
+                    raise
                 if op == "discard":
+                    store.set_context(device)
                     return "Черновик удалён."
                 store.set_context(device, dialog=dialog, work_id=result["plan"])
                 return "Поручение передано дому."
-            if m := re.fullmatch(r"начни (?:поручение|задание) (.+)", t):
-                return offer((await board.api(device, dict(req, action="schedule", value=m[1])))["card"])
-            if t == "оставь только второе":
-                return offer((await board.api(device, dict(req, action="only", step=1)))["card"])
-        if t in ("подтверди поручение", "подтверди задание"):
+            if op:
+                if op != "review" and not rev:
+                    return "Сначала скажи «покажи черновик»."
+                try:
+                    return offer(await task_dialogue.change(board, device, draft, rev, op, text))
+                except HTTPException as exc:
+                    # A rejected change must not leave the old instructions armed.
+                    store.set_context(device, dialog=dialog, work_draft=draft)
+                    return str(exc.detail) + " Скажи «покажи черновик», чтобы сверить шаги."
+            if t in ("да", "подтверждаю", "запускай"):
+                if not rev:
+                    return "Сначала скажи «покажи черновик»."
+                return "Для запуска скажи «подтверди поручение»."
+            if t in ("нет", "отмена"):
+                store.set_context(device)
+                return "Ничего не запускаю."
+        if op in ("confirm", "discard", "review") or (op == "undo" and "правк" in t):
             return "Актуального голосового черновика нет. Проверь шаги в панели."
         if t == "а что с ним" and not focus:
             return None

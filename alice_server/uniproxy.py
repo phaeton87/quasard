@@ -563,7 +563,7 @@ class UniproxySession:
         ctx = assistant.store.context(self.device_id)
         pending = ctx.get("pending")
         if ctx.get("dialog") == self.session_id and (
-                ctx.get("schedule_focus") or ctx.get("shopping_focus")
+                ctx.get("schedule_focus") or ctx.get("shopping_focus") or ctx.get("work_draft")
                 or pending in ("schedule_time", "schedule_label", "alarm_confirm", "note_text", "media_choice", "emby_episode", "timer_choice", "job_choice", "vacuum_room")
                 or (cancel and pending and pending != "scenario_draft")):
             assistant.store.set_context(self.device_id)
@@ -1174,6 +1174,14 @@ class UniproxySession:
         text = strip_wake_word(text)
         store = getattr(assistant, "store", None)
         ctx = store.context(self.device_id) if store else {}
+        if ctx.get("work_draft") and ctx.get("dialog") == self.session_id:
+            from .task_dialogue import continues_draft
+
+            if not continues_draft(text):
+                # Leaving this thread disarms its approval even if media or search
+                # handles the next question before the ordinary task router.
+                store.set_context(self.device_id)
+                ctx = {}
         # GigaAM can spell the standalone command in Latin letters. Never
         # substitute inside a title, question or dictated sentence.
         if re.fullmatch(r"stop[.!]?", text.strip(), re.I) and not (

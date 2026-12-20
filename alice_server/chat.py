@@ -174,8 +174,12 @@ class Hub:
         self.db = self.store.db
         self.active = {}
         self.generations = {}
+        from .task_dialogue import PanelDrafts
+
+        self.drafts = PanelDrafts()
 
     def invalidate(self, owner, *, session=None, topic=None):
+        self.drafts.forget(owner, session, topic)
         if session is None and topic is None:
             self.generations[owner] = self.generations.get(owner, 0) + 1
         for (user, _), transfer in list(self.active.items()):
