@@ -15,11 +15,44 @@ def _title(value):
 
 def _number(words):
     from .emby_commands import spoken_numbers
-    value = spoken_numbers(words)
-    return int(value) if re.fullmatch(r"[0-9]{1,3}", value) else 0
+    if re.fullmatch(r"[0-9]{1,3}", words):
+        return int(words)
+    # A spoken number may have hundreds and tens before its last word.
+    # Two ordinals or two units can be a correction. Never add them together.
+    parts = words.split()
+    values = [spoken_numbers(word) for word in parts]
+    if not all(v.isdecimal() for v in values):
+        return 0
+    hundreds = "сто двести триста четыреста пятьсот шестьсот семьсот восемьсот девятьсот".split()
+    tens = "двадцать тридцать сорок пятьдесят шестьдесят семьдесят восемьдесят девяносто".split()
+    for word, following in zip(parts, values[1:]):
+        limit = 100 if word in hundreds else 10 if word in tens else 0
+        if not 0 < int(following) < limit:
+            return None
+    return sum(map(int, values))
 
 
 def _cinema(text):
+    if re.fullmatch(r"какие (?:еще )?озвучки (?:есть|доступны) (?:у|для) этой серии", text):
+        return "episode-audio", ""
+    if m := re.fullmatch(r"(?:включи|поставь) эту серию (?:в (?:озвучке )?|с озвучкой )([а-яa-z0-9 .-]{1,45})", text):
+        return "play-audio", m[1]
+    if m := re.fullmatch(r"какие серии (?:уже )?(?:есть|доступны) (?:в (?:озвучке )?|с озвучкой )([а-яa-z0-9 .-]{1,45})", text):
+        return "episodes-in", m[1]
+    if re.fullmatch(r"(?:скачай|загрузи) (?:мне )?(?:недостающие|пропущенные) серии этого сезона", text):
+        return "repair-season", ""
+    if m := re.fullmatch(r"если до завтра не будет (?:озвучки )?([а-яa-z0-9 .-]{1,45}?),? (?:то )?(?:скачай|загрузи) (?:в озвучке )?([а-яa-z0-9 .-]{1,45})", text):
+        return "fallback-audio", json.dumps(list(m.groups()), ensure_ascii=False)
+    if re.fullmatch(r"какие сериалы я (?:сейчас )?жду", text):
+        return "waiting", ""
+    if re.fullmatch(r"что (?:нового )?появилось (?:с|после) (?:моего )?последнего просмотра", text):
+        return "since-view", ""
+    if re.fullmatch(r"почему (?:была )?выбрана (?:именно )?эта раздача", text):
+        return "why-release", ""
+    if re.fullmatch(r"(?:включи|поставь) следующую серию (?:с той же озвучкой|в той же озвучке)", text):
+        return "next-same", ""
+    if re.fullmatch(r"(?:больше не предлагай|не предлагай больше) эту озвучку для этого сериала", text):
+        return "ignore-audio", ""
     if re.fullmatch(r"что (?:у меня )?(?:сегодня вышло|вышло сегодня)(?: из моих сериалов)?,? и (?:уже )?можно (?:уже )?(?:смотреть|посмотреть)", text):
         return "ready-today", ""
     if re.fullmatch(r"какие сериалы я (?:начал[аи]?|смотрел[аи]?),? (?:и|но) (?:еще )?не досмотрел[аи]?", text):
@@ -36,10 +69,12 @@ def _cinema(text):
     if m := re.fullmatch(r"что (?:я могу|можно) посмотреть за (полчаса|пол часа|час|[а-я0-9 ]{1,30} минут(?:у|ы)?)", text):
         words = m[1]
         minutes = 30 if words in {"полчаса", "пол часа"} else 60 if words == "час" else _number(words.rsplit(" ", 1)[0])
-        if 1 <= minutes <= 360:
+        if minutes and 1 <= minutes <= 360:
             return "fits", str(minutes)
     if m := re.fullmatch(r"(?:скачай|загрузи) (?:мне )?([а-я0-9 ]{1,30}?) серию ([а-я0-9 ]{1,30}?) сезона(?: (?!в озвучке )(?:сериала )?(.{1,80}?))?(?: в озвучке ([а-яa-z0-9 .-]{1,32}))?,? и (?:сообщи|скажи|уведоми),? когда (?:она )?(?:будет готова|можно (?:будет )?смотреть)", text):
         episode, season = _number(m[1]), _number(m[2])
+        if season is None or episode is None:
+            return "clarify", "Уточните один номер сезона и одну серию. Подписку не создала."
         if season and episode:
             audio = (m[4] or "").strip()
             audio = {"лостфильм": "LostFilm", "лостфилм": "LostFilm", "ти ви шоус": "TVShows",
@@ -66,8 +101,11 @@ def parse(text):
         return "today", ""
     if re.fullmatch(r"(?:покажи|включи) то,? что (?:только что|недавно) скачалось", text):
         return "last", ""
-    if m := re.fullmatch(r"поменяй озвучку на ([а-яa-z0-9 .-]{2,45})", text):
-        return "audio", m[1]
+    if m := re.fullmatch(r"поменяй озвучку на (?:дорожку )?(?:номер )?([а-яa-z0-9 .-]{1,45})", text):
+        number = _number(m[1].removesuffix(" дорожку"))
+        if number is None:
+            return "clarify", "Уточните один номер дорожки."
+        return "audio", str(number) if number else m[1]
     if re.fullmatch(r"выключи (?:телевизор|тв) после (?:этой серии|этого фильма|просмотра)", text):
         return "after", ""
     return None
@@ -106,6 +144,8 @@ async def dialogue(device, text):
         return None
     if intent[0] not in ("first", "count"):
         _subjects.pop(key, None)
+    if intent[0] == "clarify":
+        return intent[1]
     answer = await request(*intent)
     if intent[0] == "latest" and answer.startswith(("Добавлен сериал", "Этот сезон уже добавлен", "Уже добавлено")):
         _subjects[key] = time.monotonic() + 300, intent[1]

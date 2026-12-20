@@ -16,7 +16,7 @@ class StationTests(unittest.TestCase):
                 self.assertEqual(parse(text), (intent, term))
 
     def test_ordinary_commands_are_not_hijacked(self):
-        for text in ("Включи телевизор", "Запиши заметку поменяй озвучку на LostFilm", "Что сегодня вышло", "Скачай"):
+        for text in ("Включи телевизор", "Переключи озвучку на Рэд Хэд Саунд", "Смени озвучку на TVShows", "Запиши заметку поменяй озвучку на LostFilm", "Что сегодня вышло", "Скачай"):
             self.assertIsNone(parse(text))
 
 class DialogueTests(unittest.IsolatedAsyncioTestCase):
@@ -99,9 +99,57 @@ class CinemaTests(unittest.IsolatedAsyncioTestCase):
             try:
                 for query in ("Скачай третью серию второго сезона и сообщи, когда будет готова",
                               "Напомни вечером посмотреть последнюю серию", "Почему нет следующей серии Клиники?",
-                              "Найди этот сериал в другой озвучке"):
+                              "Найди этот сериал в другой озвучке",
+                              "Какие озвучки есть у этой серии?", "Включи эту серию в TVShows",
+                              "Какие серии уже есть в LostFilm?", "Скачай недостающие серии этого сезона",
+                              "Если до завтра не будет LostFilm, скачай HDRezka", "Какие сериалы я жду?",
+                              "Что появилось с моего последнего просмотра?", "Почему выбрана именно эта раздача?",
+                              "Включи следующую серию с той же озвучкой", "Больше не предлагай эту озвучку для этого сериала"):
                     reply = await assistant.handle("test", query)
                     self.assertEqual(reply.text, "Ответ TorrMon")
                     send.assert_awaited_with(*parse(query))
             finally:
                 await assistant.close()
+
+
+class VersionTests(unittest.IsolatedAsyncioTestCase):
+    def test_version_shortcuts(self):
+        import json
+        for query, intent, term in [
+            ("Какие озвучки есть у этой серии?", "episode-audio", ""),
+            ("Включи эту серию в TVShows.", "play-audio", "tvshows"),
+            ("Включи эту серию в озвучке Ти Ви Шоус.", "play-audio", "ти ви шоус"),
+            ("Какие серии уже есть в LostFilm?", "episodes-in", "lostfilm"),
+            ("Скачай недостающие серии этого сезона.", "repair-season", ""),
+            ("Если до завтра не будет LostFilm, скачай HDRezka.", "fallback-audio", json.dumps(["lostfilm", "hdrezka"])),
+            ("Какие сериалы я жду?", "waiting", ""),
+            ("Что появилось с моего последнего просмотра?", "since-view", ""),
+            ("Почему выбрана именно эта раздача?", "why-release", ""),
+            ("Включи следующую серию с той же озвучкой.", "next-same", ""),
+            ("Больше не предлагай эту озвучку для этого сериала.", "ignore-audio", ""),
+            ("Поменяй озвучку на Ти Ви Шоус", "audio", "ти ви шоус"),
+            ("Поменяй озвучку на вторую", "audio", "2"),
+            ("Поменяй озвучку на дорожку номер два", "audio", "2"),
+        ]:
+            with self.subTest(query=query):
+                self.assertEqual(parse(query), (intent, term))
+                self.assertLessEqual(len(term), 150)
+                self.assertIsNone(parse("Запиши заметку " + query))
+                self.assertIsNone(parse("Не " + query))
+
+    async def test_repeated_numbers_never_trigger_a_subscription(self):
+        import json
+        from unittest.mock import AsyncMock, patch
+        from alice_server import torrmon
+
+        with patch.object(torrmon, "request", new_callable=AsyncMock) as send:
+            for numbers in ("вторую третью серию первого", "третью третью серию первого",
+                            "третью серию первого второго", "3 3 серию 1", "третью серию 2 3",
+                            "двадцатую первую серию третьего", "двадцать двадцать серию первого"):
+                reply = await torrmon.dialogue("test", f"Скачай {numbers} сезона Клиники и сообщи, когда будет готова")
+                self.assertIn("Уточните", reply)
+            send.assert_not_awaited()
+            for ordinal, number in (("двадцать первую", 21), ("сто двадцать третью", 123), ("семнадцатую", 17)):
+                intent, term = parse(f"Скачай {ordinal} серию первого сезона Клиники и сообщи, когда будет готова")
+                self.assertEqual(intent, "episode-wait")
+                self.assertEqual(json.loads(term), [1, number, "Клиника", ""])
