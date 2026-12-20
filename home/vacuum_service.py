@@ -59,7 +59,10 @@ class Controller:
 
     async def refresh_rooms(self) -> None:
         properties = self.device.v1_properties
-        await properties.maps.refresh()
+        # Статус и комнаты идут адаптивным RPC: сначала локальная сеть, затем облако.
+        # Список карт в python-roborock доступен только через облачный MQTT. Не зовём
+        # его здесь: зависшая облачная сессия давала 503, хотя пылесос доступен локально.
+        await properties.status.refresh()
         await properties.rooms.refresh()
         mapped = {}
         for room in properties.rooms.rooms:
@@ -72,7 +75,7 @@ class Controller:
         if not mapped:
             raise ValueError("Пылесос пока не отдал карту комнат. Повтори команду после завершения подготовки.")
         self.rooms = mapped
-        self.map_id = properties.maps.current_map
+        self.map_id = properties.status.current_map
 
     async def status(self) -> dict:
         await self.device.v1_properties.status.refresh()

@@ -18,7 +18,7 @@ class VacuumTests(unittest.IsolatedAsyncioTestCase):
             ),
             status=SimpleNamespace(
                 refresh=AsyncMock(), set_cleaning_mode=AsyncMock(),
-                current_cleaning_mode_name="vacuum",
+                current_cleaning_mode_name="vacuum", current_map=0,
             ),
         )
         controller = Controller()
@@ -32,6 +32,22 @@ class VacuumTests(unittest.IsolatedAsyncioTestCase):
             result = await controller.clean(CleanRequest(room=room, mode="vacuum"))
             self.assertEqual(result["segment_id"], segment)
             properties.rooms.clean_segments.assert_awaited_with([segment])
+
+    async def test_cleaning_does_not_depend_on_cloud_maps(self):
+        controller, properties = self.controller()
+        properties.maps.refresh = AsyncMock(side_effect=TimeoutError("Command timed out after 10.0s"))
+        properties.status.current_map = 7
+
+        result = await controller.clean(CleanRequest(room="кухня", mode="vacuum"))
+
+        self.assertEqual(result["status"], "ok")
+        self.assertEqual(result["segment_id"], 2)
+        self.assertEqual(result["map"], 7)
+        properties.maps.refresh.assert_not_called()
+        properties.status.refresh.assert_awaited()
+        properties.rooms.refresh.assert_awaited_once()
+        properties.status.set_cleaning_mode.assert_awaited_once_with("vacuum")
+        properties.rooms.clean_segments.assert_awaited_once_with([2])
 
     async def test_wet_mode_is_explicit(self):
         controller, properties = self.controller()
