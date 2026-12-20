@@ -1,4 +1,4 @@
-"""A short, connection-bound thread for speech. No automatic persistent summaries."""
+"""Connection-bound speech turns. Only eligible user statements can become lasting facts."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ import time
 from dataclasses import dataclass, field
 
 from .assistant_time import normal
+from .auto_dialogue import AutomaticDialogue, AutomaticTurn
 
 _SAVE = re.compile(
     r"^(?:запомни|сохрани|запиши в память) "
@@ -92,6 +93,7 @@ class Turn:
     audio: bool = False
     interrupted: bool = False
     followup: bool = False
+    automatic: AutomaticTurn | None = None
 
 
 @dataclass
@@ -117,6 +119,8 @@ class SpokenDialogue:
         self.clear()
 
     def clear(self):
+        self.automatic = AutomaticDialogue()
+        self.transient = False
         self.turns = []
         self.updated = 0
         self.pending = None
@@ -219,6 +223,14 @@ class SpokenDialogue:
         if t in _RESET or blocked:
             self.clear()
             return
+        if self.automatic.correction(assistant, device, text):
+            return Action("Исправила запись в автопамяти.")
+        reply = self.automatic.route(assistant, device, text)
+        if reply:
+            if ctx.get("dialog") == dialog and (ctx.get("memory_focus") or ctx.get("memory_list")):
+                assistant.store.set_context(device)
+            self.current = False
+            return Action(reply)
         selected = resolve_reference(assistant, device, self.reference) if self.reference else ""
         if self.reference and not selected:
             self.clear()

@@ -45,6 +45,9 @@ def match(text: str) -> VacuumCommand | None:
     normalized = re.sub(r"^пожалуйста\s+", "", normalized)
     # «а теперь помой», «ну убери» — вводные слова перед командой пылесосу
     normalized = re.sub(r"^(?:(?:а|но|ну|теперь|еще|ещё|давай|потом)\s+)+(?=(?:помой|мой|вымой|помыть|убери|прибери|пропылесос\w*|отправь|пошли|запусти|останови|приостанови|верни))", "", normalized)
+    # In «мой любимый цвет» the first word is a possessive, not a mop command.
+    if re.match(r"мой (?:самый )?любимый\b", normalized):
+        return None
     if "лоток" in normalized or "лотка" in normalized:
         return None
     controls = {
