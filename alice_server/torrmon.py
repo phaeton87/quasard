@@ -14,25 +14,28 @@ def _title(value):
 
 
 def _number(words):
-    from .emby_commands import spoken_numbers
-    if re.fullmatch(r"[0-9]{1,3}", words):
-        return int(words)
-    # A spoken number may have hundreds and tens before its last word.
-    # Two ordinals or two units can be a correction. Never add them together.
-    parts = words.split()
-    values = [spoken_numbers(word) for word in parts]
-    if not all(v.isdecimal() for v in values):
-        return 0
-    hundreds = "сто двести триста четыреста пятьсот шестьсот семьсот восемьсот девятьсот".split()
-    tens = "двадцать тридцать сорок пятьдесят шестьдесят семьдесят восемьдесят девяносто".split()
-    for word, following in zip(parts, values[1:]):
-        limit = 100 if word in hundreds else 10 if word in tens else 0
-        if not 0 < int(following) < limit:
-            return None
-    return sum(map(int, values))
+    from .emby_commands import single_number
+    return single_number(words)
+
+
+_VERSION_COMMANDS = {
+    "next-unseen": r"(?:включи|поставь) (?:мне )?следующую (?:непросмотренную|не просмотренную) серию",
+    "refill-three": r"(?:скачай|загрузи|докачай) (?:мне )?(?:три|3) серии вперед",
+    "finishable": r"какие сериалы (?:уже )?можно досмотреть (?:полностью|до конца)",
+    "wait-audio": r"сколько (?:еще )?осталось ждать (?:озвучку )?([а-яa-z0-9 .-]{1,45})",
+    "why-pending": r"почему эта серия (?:еще )?не скачалась",
+    "season-size": r"сколько места (?:займет|занимает) (?:весь|этот) сезон",
+    "ad-free": r"(?:покажи|найди) (?:только )?(?:версии|раздачи|озвучки) без рекламы",
+    "audio-back": r"(?:верни|включи) (?:мне )?(?:предыдущую|прошлую) озвучку",
+    "yesterday": r"что я (?:смотрел[а]? вчера|вчера смотрел[а]?)",
+    "stop-auto": r"(?:больше не скачивай|не скачивай больше) этот сериал автоматически",
+}
 
 
 def _cinema(text):
+    for intent, pattern in _VERSION_COMMANDS.items():
+        if m := re.fullmatch(pattern, text):
+            return intent, m[1] if m.groups() else ""
     if re.fullmatch(r"какие (?:еще )?озвучки (?:есть|доступны) (?:у|для) этой серии", text):
         return "episode-audio", ""
     if m := re.fullmatch(r"(?:включи|поставь) эту серию (?:в (?:озвучке )?|с озвучкой )([а-яa-z0-9 .-]{1,45})", text):
@@ -111,27 +114,68 @@ def parse(text):
     return None
 
 
+class Answer(str):
+    ticket = ""
+    mode = ""
+
+
 async def request(intent, term="", socket_path=SOCKET):
     transport = httpx.AsyncHTTPTransport(uds=socket_path)
     try:
         async with httpx.AsyncClient(transport=transport, timeout=56) as client:
-            response = await client.post("http://localhost/TV/Voice", json={"intent": intent, "term": term})
+            payload = {"intent": intent, "term": term}
+            if intent in _VERSION_COMMANDS or intent in ("other-audio", "episode-audio", "voice-reply"):
+                payload = {"intent": "voice35", "term": json.dumps([intent, term], ensure_ascii=False)}
+            response = await client.post("http://localhost/TV/Voice", json=payload)
             response.raise_for_status()
-            return response.json()["message"]
+            result = response.json()["message"]
+            if result == "Неизвестная команда" and intent in ("other-audio", "episode-audio"):
+                response = await client.post("http://localhost/TV/Voice", json={"intent": intent, "term": term})
+                response.raise_for_status()
+                result = response.json()["message"]
+            if isinstance(result, dict):
+                answer = Answer(result["message"])
+                answer.ticket, answer.mode = result["ticket"], result["mode"]
+                return answer
+            return result
     except (httpx.HTTPError, KeyError, ValueError):
         return "Нет ответа от TorrMon. Проверьте подключение в настройках."
 
 
 _subjects = {}
+_offers = {}
 
 
-async def dialogue(device, text):
+def _reply(offer, text):
+    _, _, token, mode = offer
+    clean = " ".join(text.casefold().replace("ё", "е").strip(" !.").split())
+    if re.fullmatch(r"нет|отмена|отмени|не надо|не скачивай|не включай", clean):
+        return "clarify", "Хорошо, ничего не меняю."
+    if mode == "confirm" and re.fullmatch(r"да|подтверждаю|да подтверждаю|да, подтверждаю|подтверди", clean):
+        return "voice-reply", json.dumps([token, "confirm", 0])
+    if mode == "choose":
+        match = re.fullmatch(r"(?:(скачай|загрузи|включи|выбери) )?(?:(?:номер|вариант) )?"
+                             r"([а-я0-9 ]{1,30}?)(?: из (?:них|названных))?(?: версию| озвучку| вариант)?", clean)
+        if match:
+            number = -1 if match[2] in {"последнюю", "последний"} else _number(match[2])
+            if number is None:
+                return "clarify", "Уточните один номер версии. Повторите запрос списка."
+            if number:
+                action = {"скачай": "download", "загрузи": "download", "включи": "play"}.get(match[1], "choose")
+                return "voice-reply", json.dumps([token, action, number])
+
+
+async def dialogue(device, text, dialog=None):
     now = time.monotonic()
     key = str(device)
-    for k in list(_subjects):
-        if _subjects[k][0] <= now:
-            del _subjects[k]
+    for cache in (_subjects, _offers):
+        for k in list(cache):
+            if cache[k][0] <= now:
+                del cache[k]
+    offer = _offers.pop(key, None)
     intent = parse(text)
+    if not intent and offer and offer[1] == dialog:
+        intent = _reply(offer, text)
     if not intent and key in _subjects:
         term = _subjects[key][1]
         clean = " ".join(text.lower().replace("ё", "е").strip(" !?.").split())
@@ -147,6 +191,8 @@ async def dialogue(device, text):
     if intent[0] == "clarify":
         return intent[1]
     answer = await request(*intent)
+    if isinstance(answer, Answer) and answer.ticket and answer.mode in ("choose", "confirm"):
+        _offers[key] = time.monotonic() + 90, dialog, answer.ticket, answer.mode
     if intent[0] == "latest" and answer.startswith(("Добавлен сериал", "Этот сезон уже добавлен", "Уже добавлено")):
         _subjects[key] = time.monotonic() + 300, intent[1]
     return answer

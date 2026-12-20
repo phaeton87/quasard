@@ -153,3 +153,123 @@ class VersionTests(unittest.IsolatedAsyncioTestCase):
                 intent, term = parse(f"Скачай {ordinal} серию первого сезона Клиники и сообщи, когда будет готова")
                 self.assertEqual(intent, "episode-wait")
                 self.assertEqual(json.loads(term), [1, number, "Клиника", ""])
+
+
+class ViewingTests(unittest.IsolatedAsyncioTestCase):
+    commands = [
+        ("Включи следующую непросмотренную серию", "next-unseen", ""),
+        ("Скачай три серии вперёд", "refill-three", ""),
+        ("Какие сериалы можно досмотреть полностью?", "finishable", ""),
+        ("Сколько осталось ждать LostFilm?", "wait-audio", "lostfilm"),
+        ("Почему эта серия ещё не скачалась?", "why-pending", ""),
+        ("Сколько места займёт весь сезон?", "season-size", ""),
+        ("Покажи только версии без рекламы", "ad-free", ""),
+        ("Верни предыдущую озвучку", "audio-back", ""),
+        ("Что я смотрел вчера?", "yesterday", ""),
+        ("Больше не скачивай этот сериал автоматически", "stop-auto", ""),
+    ]
+
+    def test_playback_and_subscription_numbers_are_not_added_together(self):
+        from alice_server.emby_commands import match
+        for words in ("третью третью", "вторую третью", "первую вторую", "3 3", "двадцатую первую"):
+            self.assertEqual(match(f"Включи {words} серию первого сезона сериала Клиника").action, "clarify")
+        self.assertEqual(match("Поставь Клиника тринадцатую серию второго второго сезона").action, "clarify")
+        self.assertEqual(match("Включи двадцать первую серию первого сезона сериала Клиника").episode, 21)
+        self.assertEqual(match("Включи сто двадцать первую серию сериала Клиника").episode, 121)
+
+    async def router(self):
+        from tests.test_emby_suggest import SuggestE2ETests
+        fixture = SuggestE2ETests()
+        await fixture.asyncSetUp()
+        self.addCleanup(fixture.tmp.cleanup)
+        self.addAsyncCleanup(fixture.a.close)
+        return fixture
+
+    async def test_viewing_routes_on_the_station(self):
+        from unittest.mock import AsyncMock, patch
+        from alice_server import torrmon
+
+        fixture = await self.router()
+        with patch.object(torrmon, "request", new_callable=AsyncMock, return_value="Ответ TorrMon") as send:
+            for idx, (query, intent, term) in enumerate(self.commands):
+                with self.subTest(phrase=query):
+                    self.assertEqual(parse(query), (intent, term))
+                    self.assertIsNone(parse("Запиши заметку " + query))
+                    send.reset_mock()
+                    fixture.s.spoken.clear()
+                    await fixture.s._answer(str(idx), str(idx), 1, query)
+                    self.assertIn("Ответ TorrMon", fixture.said())
+                    send.assert_awaited_once_with(intent, term)
+            fixture.emby.execute.assert_not_called()
+
+    async def test_offers_are_short_lived_and_bound_to_one_conversation(self):
+        import json
+        from unittest.mock import AsyncMock, patch
+        from alice_server import torrmon
+
+        choose = torrmon.Answer("Какую выбрать?")
+        choose.mode, choose.ticket = "choose", "one"
+        yes = torrmon.Answer("Скачать?")
+        yes.mode, yes.ticket = "confirm", "two"
+        self.addCleanup(torrmon._offers.clear)
+        with patch.object(torrmon, "request", new_callable=AsyncMock) as send:
+            send.return_value = choose
+            await torrmon.dialogue("a", "Покажи только версии без рекламы", "speaker")
+            self.assertIsNone(await torrmon.dialogue("b", "Скачай последнюю", "speaker"))
+            send.return_value = yes
+            await torrmon.dialogue("a", "Скачай последнюю из названных", "speaker")
+            send.assert_awaited_with("voice-reply", json.dumps(["one", "download", -1]))
+            send.return_value = "Готово"
+            self.assertEqual(await torrmon.dialogue("a", "Да", "speaker"), "Готово")
+            send.assert_awaited_with("voice-reply", json.dumps(["two", "confirm", 0]))
+            self.assertIsNone(await torrmon.dialogue("a", "Да", "speaker"))
+            send.return_value = yes
+            for reply in ("Нет", "Погода", "Да?"):
+                await torrmon.dialogue("a", "Скачай три серии вперёд", "speaker")
+                send.reset_mock()
+                await torrmon.dialogue("a", reply, "speaker")
+                self.assertIsNone(await torrmon.dialogue("a", "Да", "speaker"))
+                send.assert_not_awaited()
+            await torrmon.dialogue("a", "Скачай три серии вперёд", "speaker")
+            self.assertIsNone(await torrmon.dialogue("a", "Да", "other"))
+            await torrmon.dialogue("a", "Скачай три серии вперёд", "speaker")
+            torrmon._offers["a"] = (0, "speaker", "test", "confirm")
+            self.assertIsNone(await torrmon.dialogue("a", "Да", "speaker"))
+
+    async def test_confirmation_opens_a_real_voice_turn(self):
+        import json
+        from unittest.mock import AsyncMock, patch
+        from alice_server import torrmon
+
+        fixture = await self.router()
+        prompt = torrmon.Answer("Будет загружено 3 ГБ. Подтвердить?")
+        prompt.ticket, prompt.mode = "xyz", "confirm"
+        self.addCleanup(torrmon._offers.clear)
+        with patch.object(torrmon, "request", new_callable=AsyncMock, side_effect=[prompt, "Готово"]) as send:
+            await fixture.s._answer("a", "a", 1, "Скачай три серии вперёд")
+            self.assertTrue(fixture.s.spoken[-1]["listen"])
+            await fixture.s._answer("b", "b", 2, "Да")
+            send.assert_awaited_with("voice-reply", json.dumps(["xyz", "confirm", 0]))
+            self.assertIn("Готово", fixture.said())
+
+    async def test_socket_protocol_does_not_send_a_transcript_or_a_device_id(self):
+        import json
+        from unittest.mock import patch
+        import httpx
+        from alice_server import torrmon
+
+        calls = []
+
+        def handler(request):
+            self.assertEqual(request.url.path, "/TV/Voice")
+            calls.append(json.loads(request.content))
+            if len(calls) == 1:
+                return httpx.Response(200, json={"message": {"message": "Скачать?", "ticket": "abc", "mode":"confirm"}})
+            return httpx.Response(200, json={"message": "Принято"})
+
+        with patch.object(torrmon.httpx, "AsyncHTTPTransport", return_value=httpx.MockTransport(handler)):
+            self.assertEqual(await torrmon.dialogue("test", "Скачай три серии вперёд", "x"), "Скачать?")
+            self.assertEqual(await torrmon.dialogue("test", "Да", "x"), "Принято")
+        self.assertEqual([r["intent"] for r in calls], ["voice35"] * 2)
+        self.assertEqual(json.loads(calls[0]["term"]), ["refill-three", ""])
+        self.assertEqual(json.loads(calls[1]["term"]), ["voice-reply", json.dumps(["abc", "confirm", 0])])

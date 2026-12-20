@@ -50,6 +50,41 @@ for _value, _stem in ((11, "одиннадцат"), (11, "одинадцат"), 
     _NUMBERS.update({_stem + ending: _value for ending in ("ый", "ую", "ая", "ого", "ой")})
 
 
+def single_number(words: str) -> int | None:
+    if re.fullmatch(r"[0-9]{1,3}", words):
+        return int(words)
+    # A spoken number may have hundreds and tens before its last word.
+    # Two ordinals or two units can be a correction. Never add them together.
+    parts = words.split()
+    if any(word not in _NUMBERS and not re.fullmatch(r"[0-9]{1,3}", word) for word in parts):
+        return 0
+    values = [_NUMBERS[word] if word in _NUMBERS else int(word) for word in parts]
+    hundreds = "сто двести триста четыреста пятьсот шестьсот семьсот восемьсот девятьсот".split()
+    tens = "двадцать тридцать сорок пятьдесят шестьдесят семьдесят восемьдесят девяносто".split()
+    for word, following in zip(parts, values[1:]):
+        limit = 100 if word in hundreds else 10 if word in tens else 0
+        if not 0 < following < limit:
+            return None
+    return sum(values)
+
+
+def ambiguous_selector(text: str) -> bool:
+    # Guard only adjacent episode/season selectors. Other numbers may be part of a title.
+    parts = text.split()
+    for i, word in enumerate(parts):
+        if not re.fullmatch(r"сезон\w*|сери[юия]|эпизод\w*", word):
+            continue
+        for step in (-1, 1):
+            run = []
+            j = i + step
+            while 0 <= j < len(parts) and (parts[j] in _NUMBERS or parts[j].isdecimal()):
+                run.append(parts[j])
+                j += step
+            if len(run) > 1 and single_number(" ".join(run[::step])) is None:
+                return True
+    return False
+
+
 def spoken_numbers(text: str) -> str:
     out, value, thousands = [], None, 0
     for word in text.split() + [""]:
@@ -194,6 +229,8 @@ def match(text: str, active: bool = False) -> Command | None:
         rest = request[2] if request else wish[1]
         negative = r"\b(?:но\s+)?(?:не включай|не запускай|не воспроизводи|без запуска|просто покажи варианты)\b"
         lookup = bool(request and request[1] in ("найди", "поищи", "покажи")) or bool(re.search(negative, rest))
+        if ambiguous_selector(rest):
+            return Command("clarify", kind="Series")
         rest = spoken_numbers(re.sub(negative, " ", rest))
         # A standalone «хочу» is a command only in the explicit «хочу 9 серию
         # ...» form with both numbers and a title. Do not route a wish like

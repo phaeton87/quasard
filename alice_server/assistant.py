@@ -1025,9 +1025,9 @@ class Assistant:
             return self._dictated_reminder(device, dictated, dialog, event)
         from . import torrmon
         if not self.ringing.get(device):
-            response = await torrmon.dialogue(device, text)
+            response = await torrmon.dialogue(device, text, dialog)
             if response is not None:
-                return Reply(response)
+                return Reply(str(response), listen=bool(getattr(response, "ticket", "")))
         # Ответ на уточнение сезона/серии разбираем до медиа-фоллоуа: он перехватывает
         # «N сезон, M серия» как вопрос о сериале без контекста.
         from .emby_commands import (availability_question, season_catalog_question,
