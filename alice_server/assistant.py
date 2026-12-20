@@ -17,6 +17,7 @@ import httpx
 from . import agenda, maintenance, media_choices, schedule_followup, shopping, timer_controls, todos
 from .assistant_plans import PlanEngine, handle_voice as plans_handle_voice
 from .assistant_store import AssistantStore
+from .auto_store import AutoStore
 from .assistant_time import duration, interval_from, normal, say_due, say_duration, time_answer, when
 from .emby_commands import DENY_RE, Command, GENRES, request as emby_request, spoken_numbers
 from .memory import Embedder, Memory, handle_voice as memory_handle_voice
@@ -129,6 +130,7 @@ class Assistant:
         from .media_followup import MediaDialogue
         self.media_dialogue = MediaDialogue()
         self.store = AssistantStore(svc.cfg.data_path / "assistant.sqlite3")
+        self.auto_memory = AutoStore(self.store)
         self.store.connected = lambda: tuple(getattr(svc, "connections", ()))
         self.store.recover_inflight()
         self.store.mark_missed(time.time())
@@ -144,6 +146,7 @@ class Assistant:
         self.last_model_probe = 0
         self.next_memory_repair = time.monotonic() + 45
         self.last_answers = {}
+        self.transient_answers = set()
         self.timer_receipts = deque(maxlen=128)
         self.background = {}
         self.delivery_inflight = {}
@@ -195,9 +198,16 @@ class Assistant:
             return True
         return False
 
-    def record(self, device, user, answer):
+    def record(self, device, user, answer, *, transient=False):
         if self.store.setting(device, "private", False):
             return
+        if transient or (device in self.transient_answers and answer == self.last_answers.get(device)):
+            # Repeating an answer must not copy station-only memories into chat history.
+            self.transient_answers.add(device)
+            self.last_answers[device] = answer
+            self.store.set_setting(device, "last_answer", "")
+            return
+        self.transient_answers.discard(device)
         self.store.remember_turn(device, user, answer)
         self.last_answers[device] = answer
         self.store.set_setting(device, "last_answer", answer)
@@ -206,6 +216,7 @@ class Assistant:
         """Invalidate all station connections, including an answer still in flight."""
         self.svc.dialog.reset(device)
         self.last_answers.pop(device, None)
+        self.transient_answers.discard(device)
         self.store.set_setting(device, "last_answer", "")
         self.store.set_context(device)
         self.media_dialogue.references.pop(device, None)
@@ -2386,8 +2397,10 @@ class Assistant:
         lines.append("Спокойного вечера.")
         return " ".join(lines)
 
-    def _recommendable(self, device, items, default_kind):
-        """Only exclude whole named titles from suggestions. Explicit playback remains available."""
+    def _recommendable(self, device, items, default_kind, *, dialog=None, requested=""):
+        """Title vetoes apply to suggestions. Only this speaker may also use its own automatic preferences."""
+        from .auto_relevance import ranked_movies
+
         blocked = set()
         for row in self.store.memories(device, kinds=("rejected", "movie", "preference")):
             kind, title = "", normal(row["title"])
@@ -2412,14 +2425,19 @@ class Assistant:
                         kind, title = "Series", title.removeprefix("сериал ")
             if title:
                 blocked.add((kind, title))
-        if not blocked:
+        if blocked:
+            result = []
+            for item in items:
+                title = normal(item.get("Name") or "")
+                if ("", title) not in blocked and (item.get("Type") or default_kind, title) not in blocked:
+                    result.append(item)
+            items = result
+        if requested:
+            return ranked_movies(items, (), requested=requested)
+        if (not dialog or dialog == device or dialog.startswith("panel-")
+                or not self.auto_memory.enabled(device) or self.store.setting(device, "private", False)):
             return items
-        result = []
-        for item in items:
-            title = normal(item.get("Name") or "")
-            if ("", title) not in blocked and (item.get("Type") or default_kind, title) not in blocked:
-                result.append(item)
-        return result
+        return ranked_movies(items, self.auto_memory.rows(device))
 
     async def suggest(self, device, t, text, dialog=None):
         """Подбор в Emby без запуска: до трёх вариантов из каталога или один уточняющий вопрос.
@@ -2469,10 +2487,7 @@ class Assistant:
         except Exception:
             log.exception("Библиотека Эмби недоступна для подбора")
             return Reply("Сейчас не удалось прочитать библиотеку Эмби — попробуй чуть позже.")
-        items = self._recommendable(device, items, req.kind)
-        if req.genre:
-            want = GENRES[req.genre].lower()
-            items = [i for i in items if any(want in g.lower() for g in i.get("Genres", []))]
+        items = self._recommendable(device, items, req.kind, dialog=dialog, requested=GENRES.get(req.genre, ""))
         picks = [{k: i[k] for k in ("Id", "Name", "Type", "ProductionYear") if k in i} for i in items[:3]]
         if not picks:
             return Reply("Не нашла непросмотренного в Эмби под это условие — попробуй другой жанр или «подбери что-нибудь в Эмби».", True)
@@ -2500,14 +2515,11 @@ class Assistant:
                 if not page.get("Items"):
                     break
                 items.extend(page["Items"])
-            items = self._recommendable(device, items, params["IncludeItemTypes"])
-            genres = {"комеди": "Comedy", "боевик": "Action", "фантаст": "Science Fiction", "триллер": "Thriller", "ужас": "Horror", "драм": "Drama", "мульт": "Animation"}
-            desired = next((genre for stem, genre in genres.items() if stem in text), None)
-            if desired:
-                aliases = {desired.lower(), next(stem for stem, genre in genres.items() if genre == desired)}
-                if desired == "Science Fiction":
-                    aliases.add("sci-fi")
-                items = [i for i in items if any(any(a in g.lower() for a in aliases) for g in i.get("Genres", []))]
+            genres = {"комеди": "Comedy", "боевик": "Action", "фантаст": "Science Fiction", "триллер": "Thriller",
+                      "ужас": "Horror", "хоррор": "Horror", "мелодрам": "Romance", "драм": "Drama", "мульт": "Animation",
+                      "детектив": "Mystery", "приключен": "Adventure", "фэнтези": "Fantasy", "аниме": "Anime"}
+            desired = next((genre for stem, genre in genres.items() if stem in text), "")
+            items = self._recommendable(device, items, params["IncludeItemTypes"], dialog=dialog, requested=desired)
             if sec:
                 items = [i for i in items if 0 < i.get("RunTimeTicks", 0) <= sec * 10_000_000]
             choices = [{k: i[k] for k in ("Id", "Name", "Type", "ProductionYear") if k in i} for i in items[:3]]

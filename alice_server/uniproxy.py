@@ -33,7 +33,8 @@ from . import aliceapi, command_chain, command_plan, emby, intents, lotok, media
 from .emby_commands import DENY_RE
 from .phrases import tts_list_parts
 from .spoken_dialogue import SpokenDialogue
-from .memory_edits import release_unrelated
+from .auto_dialogue import AutomaticTurn, observations, personal_drink_question
+from .memory_edits import is_memory_write, release_unrelated
 from .asr import ASR_RATE, EndpointDetector, Recognizer, _is_russian
 from .audio import OggOpusStreamEncoder, OpusStreamDecoder, frame_stream, parse_stream_frame, split_ogg_pages
 from .config import Config
@@ -564,6 +565,7 @@ class UniproxySession:
     def _clear_offers(self, cancel=False) -> None:
         if thread := getattr(self, "_speech_thread", None):
             thread.clip = None
+            thread.automatic.focus = None
             if cancel:
                 thread.clear()
         self._media_domain_offer = self._player_offer = self._song_offer = None
@@ -1288,6 +1290,10 @@ class UniproxySession:
                 self._answer_users.pop((ref, request_id), None)
                 await self._speak_sentences(ref, request_id, seq, _aiter([action.reply]), [], False, force_listen=action.listen)
                 return
+            if not blocked and not ctx.get("pending") and not search and not is_memory_write(text, ctx):
+                entries = observations(thread, text)
+                if entries or personal_drink_question(assistant, self.device_id, text):
+                    return await self._conversation(ref, request_id, seq, text, entries=entries)
             thread.current = False
             if not blocked:
                 answer = await assistant.memory_turn(self.device_id, text, ctx, self.session_id)
@@ -1751,11 +1757,14 @@ class UniproxySession:
 
         await self._conversation(ref, request_id, seq, text)
 
-    async def _conversation(self, ref, request_id, seq, text, action=None):
+    async def _conversation(self, ref, request_id, seq, text, action=None, entries=None):
         assistant = getattr(self.svc, "assistant", None)
         thread = self._thread() if assistant and hasattr(type(assistant), "memory_turn") else None
         private = bool(thread and assistant.store.setting(self.device_id, "private", False))
         voice = thread.begin(text, self.cfg.llm, action, private) if thread else None
+        if voice and not private and not action:
+            original = getattr(self, "_answer_users", {}).get((ref, request_id))
+            voice.automatic = AutomaticTurn.prepare(assistant, self.device_id, original, text, entries)
         spoken_parts = []
 
         async def llm_sentences():
@@ -1807,6 +1816,11 @@ class UniproxySession:
             raise
         if thread:
             thread.finish(voice, " ".join(spoken_parts), private or assistant.store.setting(self.device_id, "private", False))
+            # Cancelled, replaced or interrupted replies cannot commit a late observation.
+            if thread.last is voice and voice.automatic:
+                if thread.automatic.finish(assistant, self.device_id, voice.automatic):
+                    self._remember_command(ref or request_id)
+                voice.automatic = None
 
     async def _speak_sentences(self, ref: str, request_id: str, seq: int, sentences, directives: list[dict],
                                listen_on_question: bool, force_listen: bool = False,
@@ -1927,7 +1941,12 @@ class UniproxySession:
         original = getattr(self, "_answer_users", {}).pop((ref, request_id), None)
         assistant = getattr(self.svc, "assistant", None)
         if original and assistant and collected:
-            assistant.record(self.device_id, original, " ".join(collected))
+            if voice and voice.automatic and (voice.automatic.entries or voice.automatic.supplied):
+                self._speech_thread.transient = True
+            if voice and self._speech_thread.transient:
+                assistant.record(self.device_id, original, " ".join(collected), transient=True)
+            else:
+                assistant.record(self.device_id, original, " ".join(collected))
 
     async def _send_audio(self, sid: int, data: bytes) -> None:
         for chunk in split_ogg_pages(data):

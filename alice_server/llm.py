@@ -292,6 +292,9 @@ class Dialog:
             hist, memory = [], ""
         elif voice is not None:
             hist = voice.history
+            automatic = getattr(voice, "automatic", None)
+            if automatic and self.assistant and not memory and not extra:
+                memory = automatic.context(self.assistant, key, text)
         elif self.assistant:
             store = self.assistant.store
             hist = store.history(key, local_tz=self.tz) if cached else store.history(key)
