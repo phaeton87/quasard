@@ -14,10 +14,18 @@ class SpokenTaskTests(unittest.IsolatedAsyncioTestCase):
         self.v = fixture.VoiceIntentTests()
         self.v.addCleanup, self.v.addAsyncCleanup = self.addCleanup, self.addAsyncCleanup
         await self.v.asyncSetUp()
-        self.say = self.v.say
+        self.turn = 0
         self.store = self.v.f.a.store
         if self.v.f.a.memory.embedder is not None:
             self.v.f.a.memory.embedder.embed = AsyncMock(return_value=None)
+
+    async def say(self, utterance):
+        # Distinct utterances get distinct station message IDs. Replay tests
+        # explicitly pass the same ID to _answer below.
+        self.turn += 1
+        self.v.session.spoken.clear()
+        await self.v.session._answer(f"turn-{self.turn}", f"req-{self.turn}", self.turn, utterance)
+        return self.v.f.said()
 
     async def asyncTearDown(self):
         self.v.f.emby.execute.assert_not_called()

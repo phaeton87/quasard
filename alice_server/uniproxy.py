@@ -32,6 +32,8 @@ from fastapi import WebSocket, WebSocketDisconnect
 from . import aliceapi, command_chain, command_plan, emby, intents, lotok, media_choices, music, overlap, protocol as P, timer_speech, vacuum, webtools
 from .emby_commands import DENY_RE
 from .phrases import tts_list_parts
+from .spoken_dialogue import SpokenDialogue
+from .memory_edits import release_unrelated
 from .asr import ASR_RATE, EndpointDetector, Recognizer, _is_russian
 from .audio import OggOpusStreamEncoder, OpusStreamDecoder, frame_stream, parse_stream_frame, split_ogg_pages
 from .config import Config
@@ -553,7 +555,17 @@ class UniproxySession:
     async def _on_cancel(self, header: dict, payload: dict) -> None:
         await self.cancel_dialog()
 
+    def _thread(self):
+        thread = getattr(self, "_speech_thread", None)
+        if not thread or (thread.device, thread.dialog) != (self.device_id, self.session_id):
+            self._speech_thread = thread = SpokenDialogue(self.device_id, self.session_id)
+        return thread
+
     def _clear_offers(self, cancel=False) -> None:
+        if thread := getattr(self, "_speech_thread", None):
+            thread.clip = None
+            if cancel:
+                thread.clear()
         self._media_domain_offer = self._player_offer = self._song_offer = None
         self._timer_offer = self._track_offer = self._cleaning_offer = None
         self._command_offer = self._command_turn = self._search_offer = None
@@ -564,6 +576,7 @@ class UniproxySession:
         pending = ctx.get("pending")
         if ctx.get("dialog") == self.session_id and (
                 ctx.get("schedule_focus") or ctx.get("shopping_focus") or ctx.get("work_draft")
+                or ctx.get("memory_focus") or ctx.get("memory_list") or (pending or "").startswith("memory_")
                 or pending in ("schedule_time", "schedule_label", "alarm_confirm", "note_text", "media_choice", "emby_episode", "timer_choice", "job_choice", "vacuum_room")
                 or (cancel and pending and pending != "scenario_draft")):
             assistant.store.set_context(self.device_id)
@@ -637,6 +650,8 @@ class UniproxySession:
         req.interrupted = bool(getattr(self, "_active_out", None)
                                or getattr(self, "_speech_until", 0) > time.monotonic()
                                or (self._current and not self._current.done()))
+        if req.interrupted and (thread := getattr(self, "_speech_thread", None)):
+            thread.interrupt()
         if getattr(self, "_speech_until", 0) > time.monotonic():
             req.reference = getattr(self, "_speech_reference", None)
         self._forget_reference()
@@ -1173,7 +1188,7 @@ class UniproxySession:
                 return
         text = strip_wake_word(text)
         store = getattr(assistant, "store", None)
-        ctx = store.context(self.device_id) if store else {}
+        ctx = release_unrelated(store, self.device_id, text, self.session_id) if store else {}
         if ctx.get("work_draft") and ctx.get("dialog") == self.session_id:
             from .task_dialogue import continues_draft
 
@@ -1196,6 +1211,9 @@ class UniproxySession:
         if not text.strip():
             await self.send_json(P.vins_response(ref, request_id, self.session_id, seq, "", speech=""))
             return
+        # An empty transcript did not answer a search prompt. Any actual
+        # utterance consumes it, even a local reply that exits this method early.
+        self._search_offer = None
         if not hasattr(self, "_answer_users"):
             self._answer_users = {}
         self._answer_users[(ref, request_id)] = text
@@ -1216,6 +1234,8 @@ class UniproxySession:
         if (cleaning and not (media_offer or timer or offer) and cleaning[0] == self.session_id
                 and time.monotonic() < cleaning[1] and assistant and not ctx.get("pending")):
             text = next_room(text, cleaning[2]) or text
+        if offer and (ctx.get("memory_focus") or (ctx.get("pending") or "").startswith("memory_")):
+            self._command_offer = offer = None
         if offer and not (media_offer or timer):
             session, expires, source_event, plan = offer
             yes = re.fullmatch(r"(?:да|подтверждаю|да[ ,]+(?:выполни|давай))[.!]?", text.strip(), re.I)
@@ -1233,6 +1253,9 @@ class UniproxySession:
                 else:
                     await self._speak_sentences(ref, request_id, seq, _aiter(["Сейчас не могу это выполнить."]), [], False)
                 return
+            # A new topic cannot leave a previous household confirmation
+            # armed for the answer to a different question.
+            self._command_offer = offer = None
         if media_choices.stop_reply(text):
             stopped = (assistant.stop_pending_choice(self.device_id, self.session_id, media_offer)
                        if assistant else media_offer)
@@ -1252,6 +1275,32 @@ class UniproxySession:
             await self._speak_sentences(ref, request_id, seq, _aiter(["Хорошо, ничего не меняю."]), [],
                                         listen_on_question=False)
             return
+        # A quoted fact or an answer about a previous discussion is data. Resolve
+        # it before generic media searches, command splitting or device inference.
+        if assistant and hasattr(type(assistant), "memory_turn"):
+            thread = self._thread()
+            blocked = bool(timer or media_offer or offer or ctx.get("work_draft") or assistant.ringing.get(self.device_id))
+            action = thread.route(assistant, text, ctx, blocked=blocked or bool(ctx.get("pending")))
+            if action:
+                if action.style:
+                    return await self._conversation(ref, request_id, seq, text, action)
+                self._remember_command(event_id)
+                self._answer_users.pop((ref, request_id), None)
+                await self._speak_sentences(ref, request_id, seq, _aiter([action.reply]), [], False, force_listen=action.listen)
+                return
+            thread.current = False
+            if not blocked:
+                answer = await assistant.memory_turn(self.device_id, text, ctx, self.session_id)
+                if answer is not None:
+                    thread.clear()
+                    self._remember_command(event_id)
+                    await self._speak_sentences(ref, request_id, seq, _aiter([answer.text]), [], False,
+                                                force_listen=answer.listen or assistant.conversational(self.device_id)
+                                                or store.context(self.device_id).get("pending") == "memory_fresh")
+                    return
+                if ctx.get("memory_focus") and ctx.get("dialog") == self.session_id:
+                    store.set_context(self.device_id)
+                    ctx = {}
         if not (timer or media_offer) and webtools.prefer_search(assistant, self.device_id, text):
             if not webtools._search_plan(text)[1]:
                 self._search_offer = (self.session_id, time.monotonic() + 30)
@@ -1378,8 +1427,6 @@ class UniproxySession:
         topic = bool(source and search and search[0] == self.session_id and time.monotonic() < search[1])
         if timer:
             self._timer_offer = timer
-        if search:
-            self._search_offer = None
         await self._dispatch(ref, request_id, seq, text, track_command, source=source, turn=turn, topic=topic)
 
     async def _answer_chain(self, ref, request_id, seq, batch, turn):
@@ -1657,10 +1704,11 @@ class UniproxySession:
                 await self._end_speech()
                 return
             if intent.reset_dialog:
-                if assistant:
-                    assistant.media_dialogue.references.pop(self.device_id, None)
-                    assistant.media_dialogue.pending.pop(self.device_id, None)
-                self.svc.dialog.reset(self.device_id)
+                self._clear_offers(cancel=True)
+                if assistant and hasattr(assistant, "reset_conversation"):
+                    assistant.reset_conversation(self.device_id)
+                else:
+                    self.svc.dialog.reset(self.device_id)
             directives = list(intent.directives)
             if any(d.get("name") == "player_pause" for d in directives):
                 # «стоп/хватит» — глушим реальный плеер через локальный CLI станции
@@ -1703,8 +1751,12 @@ class UniproxySession:
 
         await self._conversation(ref, request_id, seq, text)
 
-    async def _conversation(self, ref, request_id, seq, text):
+    async def _conversation(self, ref, request_id, seq, text, action=None):
         assistant = getattr(self.svc, "assistant", None)
+        thread = self._thread() if assistant and hasattr(type(assistant), "memory_turn") else None
+        private = bool(thread and assistant.store.setting(self.device_id, "private", False))
+        voice = thread.begin(text, self.cfg.llm, action, private) if thread else None
+        spoken_parts = []
 
         async def llm_sentences():
             if assistant:
@@ -1712,13 +1764,18 @@ class UniproxySession:
                 assistant.media_dialogue.pending.pop(self.device_id, None)
             spoken = False
             try:
+                options = {"voice": voice} if voice else {}
                 async for s in self.svc.dialog.stream(self.device_id, text,
-                                                     speaker="f" if self._last_female else None):
+                                                     speaker="f" if self._last_female else None, **options):
                     spoken = True
+                    spoken_parts.append(s)
                     yield s
             except Exception:
                 log.exception("Ошибка LLM")
             if not spoken:
+                if voice and (voice.selected or voice.followup):
+                    yield "Не получилось продолжить эту мысль. Попробуем ещё раз?"
+                    return
                 if webtools._search_plan(text)[0]:
                     yield "Не получилось подготовить ответ по результатам поиска. Попробуй ещё раз."
                     return
@@ -1738,11 +1795,18 @@ class UniproxySession:
         # В режиме беседы не ждём всю модель: первая фраза озвучивается сразу,
         # а слушать дальше гарантирует режим беседы (force_listen).
         conversing = bool(assistant and assistant.conversational(self.device_id))
-        await self._speak_sentences(ref, request_id, seq, llm_sentences(), [],
-                                    listen_on_question=self.cfg.llm.listen_after_question,
-                                    force_listen=conversing,
-                                    wait_for_complete=not conversing,
-                                    notice_after=_CONVERSATION_NOTICE_S if conversing else None)
+        try:
+            await self._speak_sentences(ref, request_id, seq, llm_sentences(), [],
+                                        listen_on_question=self.cfg.llm.listen_after_question,
+                                        force_listen=conversing,
+                                        wait_for_complete=not conversing,
+                                        notice_after=_CONVERSATION_NOTICE_S if conversing else None)
+        except BaseException:
+            if thread and thread.pending is voice:
+                thread.clear()
+            raise
+        if thread:
+            thread.finish(voice, " ".join(spoken_parts), private or assistant.store.setting(self.device_id, "private", False))
 
     async def _speak_sentences(self, ref: str, request_id: str, seq: int, sentences, directives: list[dict],
                                listen_on_question: bool, force_listen: bool = False,
@@ -1754,6 +1818,9 @@ class UniproxySession:
         и правильный should_listen. В беседе решение слушать уже принято."""
         queue: asyncio.Queue = asyncio.Queue()
         collected: list[str] = []
+        voice = getattr(getattr(self, "_speech_thread", None), "pending", None) if (ref, request_id) in getattr(self, "_answer_users", {}) else None
+        if voice:
+            voice.audio = True
         llm_done = asyncio.Event()
         t_resp = time.monotonic()
         first_audio = False
@@ -1841,6 +1908,8 @@ class UniproxySession:
                     first_audio = True
                     log.info("Первый звук через %.2fс после начала ответа", time.monotonic() - t_resp)
                 self._speech_until = max(time.monotonic(), getattr(self, "_speech_until", 0)) + len(pcm) / max(rate, 1)
+                if voice and not notice:
+                    voice.delivered.append((self._speech_until, s))
                 self._speech_expiry = asyncio.get_running_loop().call_later(
                     max(0, self._speech_until - time.monotonic()), self._forget_reference)
                 self._speaker_busy(time.time() + len(pcm) / max(rate, 1) + 0.5, "tts")
