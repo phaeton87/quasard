@@ -2,7 +2,7 @@
    (планы, память, история, настройки, диагностика, о приложении). */
 const { createApp, reactive, ref, computed, watch, onMounted, onUnmounted, nextTick } = Vue;
 
-const PANEL_VERSION = "4.0.2";
+const PANEL_VERSION = "4.0.3";
 const FLASH_LEVELS = { none: "Выключены", low: "Низкий", high: "Высокий", max: "Максимальный" };
 
 function freshDrafts() {
@@ -2950,7 +2950,7 @@ function helpMatches(item, needle) {
   // Поиск своими словами: каждое слово запроса (от 4 букв) должно находиться —
   // точной подстрокой или общим началом слова (девятая ↔ девятую). Короткие запросы
   // (< 4 букв у всех слов) ищутся прежней точной подстрокой.
-  const hay = (item.q + " " + item.a).toLowerCase();
+  const hay = (item.q + " " + item.a).toLowerCase().replace(/ё/g, "е");
   if (hay.includes(needle)) return true;
   const tokens = needle.split(/\s+/).filter((w) => w.length >= 4);
   if (!tokens.length) return false;
@@ -2964,7 +2964,7 @@ function helpMatches(item, needle) {
 const helpView = {
   setup() {
     const query = ref("");
-    const needle = computed(() => query.value.trim().toLowerCase());
+    const needle = computed(() => query.value.trim().toLowerCase().replace(/ё/g, "е"));
     const copied = ref("");
     const copyFailed = ref("");
     const helpSearch = ref(null);
