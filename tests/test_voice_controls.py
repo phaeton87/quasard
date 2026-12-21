@@ -236,6 +236,29 @@ class ClockTests(unittest.TestCase):
                              "Завтра суббота, второе января две тысячи двадцать седьмого года.")
 
 
+
+    def test_city_time_questions_use_city_timezone(self):
+        moment = datetime(2026, 12, 7, 15, 12, tzinfo=timezone.utc)
+        expected = {
+            "Который час в Москве?": "В Москве сейчас восемнадцать часов двенадцать минут.",
+            "Который час в Питере?": "В Питере сейчас восемнадцать часов двенадцать минут.",
+            "Сколько времени в Новосибирске?": "В Новосибирске сейчас двадцать два часа двенадцать минут.",
+            "Который час во Владивостоке?": "Во Владивостоке сейчас один час двенадцать минут.",
+            "Сколько времени в Лондоне?": "В Лондоне сейчас пятнадцать часов двенадцать минут.",
+            "Который час в Санкт-Петербурге?": "В Санкт-Петербурге сейчас восемнадцать часов двенадцать минут.",
+            "Какое время в Нью-Йорке?": "В Нью-Йорке сейчас десять часов двенадцать минут.",
+        }
+        with patch("alice_server.intents.datetime") as clock:
+            clock.now.side_effect = lambda tz: moment.astimezone(tz)
+            for phrase, answer in expected.items():
+                with self.subTest(phrase=phrase):
+                    result = intents.match(phrase)
+                    self.assertIsNotNone(result)
+                    self.assertEqual(result.text, answer)
+                    self.assertFalse(any(c.isdigit() for c in result.text))
+            self.assertIsNone(intents.match("Который час в Атлантиде?"))
+
+
 class WakeAckTests(unittest.IsolatedAsyncioTestCase):
     async def test_native_spotter_on_other_connection_marks_recent_voice_only(self):
         import time

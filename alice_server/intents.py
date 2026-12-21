@@ -86,6 +86,27 @@ def _date_spelled(d):
     return f"{_WEEKDAYS_FULL[d.weekday()]}, {_day_words(d.day)} {_MONTHS_GEN[d.month - 1]} {_year_words(d.year)} года."
 
 
+# «Который час в Москве?» — предложный падеж → (как назвать, таймзона).
+_CITY_TZ = {
+    "москве": ("в Москве", "Europe/Moscow"), "питере": ("в Питере", "Europe/Moscow"),
+    "петербурге": ("в Петербурге", "Europe/Moscow"), "санкт петербурге": ("в Санкт-Петербурге", "Europe/Moscow"),
+    "калининграде": ("в Калининграде", "Europe/Kaliningrad"), "екатеринбурге": ("в Екатеринбурге", "Asia/Yekaterinburg"),
+    "новосибирске": ("в Новосибирске", "Asia/Novosibirsk"), "красноярске": ("в Красноярске", "Asia/Krasnoyarsk"),
+    "иркутске": ("в Иркутске", "Asia/Irkutsk"), "владивостоке": ("во Владивостоке", "Asia/Vladivostok"),
+    "хабаровске": ("в Хабаровске", "Asia/Vladivostok"), "казани": ("в Казани", "Europe/Moscow"),
+    "самаре": ("в Самаре", "Europe/Samara"), "сочи": ("в Сочи", "Europe/Moscow"), "уфе": ("в Уфе", "Asia/Yekaterinburg"),
+    "омске": ("в Омске", "Asia/Omsk"), "тюмени": ("в Тюмени", "Asia/Yekaterinburg"), "перми": ("в Перми", "Asia/Yekaterinburg"),
+    "челябинске": ("в Челябинске", "Asia/Yekaterinburg"), "ростове": ("в Ростове", "Europe/Moscow"),
+    "краснодаре": ("в Краснодаре", "Europe/Moscow"), "нижнем новгороде": ("в Нижнем Новгороде", "Europe/Moscow"),
+    "лондоне": ("в Лондоне", "Europe/London"), "берлине": ("в Берлине", "Europe/Berlin"),
+    "париже": ("в Париже", "Europe/Paris"), "нью йорке": ("в Нью-Йорке", "America/New_York"),
+    "дубае": ("в Дубае", "Asia/Dubai"), "тбилиси": ("в Тбилиси", "Asia/Tbilisi"), "ереване": ("в Ереване", "Asia/Yerevan"),
+    "алматы": ("в Алматы", "Asia/Almaty"), "минске": ("в Минске", "Europe/Minsk"), "киеве": ("в Киеве", "Europe/Kyiv"),
+    "стамбуле": ("в Стамбуле", "Europe/Istanbul"), "токио": ("в Токио", "Asia/Tokyo"),
+    "пекине": ("в Пекине", "Asia/Shanghai"), "дели": ("в Дели", "Asia/Kolkata"),
+}
+
+
 def match(text: str, timezone: str = "Europe/Moscow") -> IntentResult | None:
     t = _norm(strip_wake_word(strip_wake_word(text)))
     t = re.sub(r"^(алиса|слушай алиса)\s+", "", t)
@@ -138,6 +159,21 @@ def match(text: str, timezone: str = "Europe/Moscow") -> IntentResult | None:
             target = date(now.year + 1, month, 1)
         days = (target - now.date()).days
         return IntentResult(f"До {season[1]} осталось {_count_words(days)} {_plural(days, 'день', 'дня', 'дней')}.")
+    city_time = re.fullmatch(
+        r"(?:а |ну )?(?:который (?:сейчас )?час|сколько (?:сейчас )?(?:времени|время)|какое (?:сейчас )?время) (?:в|во) (.+)",
+        clock_query)
+    if city_time:
+        found = _CITY_TZ.get(city_time[1].strip())
+        if found:
+            city, zone = found
+            try:
+                now = datetime.now(ZoneInfo(zone))
+            except Exception:
+                now = None
+            if now is not None:
+                where = city[0].upper() + city[1:]
+                return IntentResult(f"{where} сейчас {_number(now.hour)} {_plural(now.hour, 'час', 'часа', 'часов')} "
+                                    f"{_number(now.minute, feminine=True)} {_plural(now.minute, 'минута', 'минуты', 'минут')}.")
     if re.fullmatch(r"(?:сейчас )?(?:который (?:сейчас )?час|сколько (?:сейчас )?(?:времени|время)(?: сейчас)?|какое (?:сейчас )?время|текущее время|время(?: сейчас)?)", clock_query):
         now = datetime.now(ZoneInfo(timezone))
         return IntentResult(f"Сейчас {_number(now.hour)} {_plural(now.hour, 'час', 'часа', 'часов')} "
