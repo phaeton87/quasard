@@ -271,6 +271,22 @@ class VoiceIntentTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("хлеб", await self.say("Список покупок покажи"))
         self.assertEqual(self.model, [])
 
+    async def test_vacuum_conditional_reminder_tolerates_commas(self):
+        for phrase in (
+            "Напомни, когда пылесос вернётся на базу, забрать вещи",
+            "Напомни мне, когда пылесос вернётся на базу, забрать вещи",
+            "Напомни, после уборки, забрать вещи",
+            "Напомни, когда пылесос закончит, забрать вещи",
+            "Напомни, когда пылесос вернётся на базу, полить цветы",
+        ):
+            with self.subTest(phrase=phrase):
+                self.assertIn("Напомню, когда пылесос вернётся на базу.", await self.say(phrase))
+        self.assertEqual(len(self.f.a.store.jobs("speaker", ("condition",))), 5)
+        self.assertIn("О чём напомнить после уборки?",
+                      await self.say("Напомни, когда пылесос вернётся на базу"))
+        self.assertEqual(len(self.f.a.store.jobs("speaker", ("condition",))), 5)
+        self.assertEqual(self.model, [])
+
     async def test_cancelled_device_request_never_reuses_previous_destination(self):
         await self.say("Уберись")
         robot = self.session.svc.vacuum.execute

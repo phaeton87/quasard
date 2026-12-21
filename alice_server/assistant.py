@@ -1666,8 +1666,9 @@ class Assistant:
             remaining = item.get("RunTimeTicks", 0) - self.svc.emby._position(session)
             self.store.add_job(device, "condition", "Выключение после просмотра", time.time(), payload={"condition": "episode_end", "item_id": item["Id"], "runtime": item.get("RunTimeTicks", 0), "near_end": 0 < remaining <= 30*10_000_000, "action": "tv_off"})
             return Reply("Выключу телевизор, когда закончится текущий просмотр.")
-        if re.match(r"напомни (?:мне )?(?:после уборки|когда пылесос (?:закончит|вернется на базу))", t):
-            label = re.sub(r"^напомни (?:мне )?(?:после уборки|когда пылесос (?:закончит|вернется на базу))[, ]*", "", t)
+        vacuum_after = r"напомни,? (?:мне,? )?(?:после уборки|когда пылесос (?:закончит|вернется(?: на базу)?))"
+        if re.match(vacuum_after, t):
+            label = re.sub(r"^" + vacuum_after + r"[, ]*", "", t).strip(" ,")
             if not label:
                 return Reply("О чём напомнить после уборки?", True)
             self.store.add_job(device, "condition", label, time.time(),
