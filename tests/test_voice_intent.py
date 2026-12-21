@@ -97,6 +97,47 @@ class VoiceIntentTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.played, ["potter1"])
         self.session._music_command.assert_not_awaited()
 
+    async def test_fresh_emby_library_lists_recent_unwatched_and_offers_choice(self):
+        fresh = [
+            {"Id": "new1", "Name": "Камбэк. В лето", "Type": "Movie", "ProductionYear": 2026,
+             "DateCreated": "2026-12-21T10:01:48", "UserData": {"Played": False}},
+            {"Id": "seen", "Name": "Старое", "Type": "Movie", "ProductionYear": 2020,
+             "DateCreated": "2026-12-21T09:00:00", "UserData": {"Played": True}},
+            {"Id": "new2", "Name": "Психопатка", "Type": "Movie", "ProductionYear": 2026,
+             "DateCreated": "2026-12-18T16:28:35", "UserData": {"Played": False}},
+        ]
+        seen_params = []
+
+        async def request(method, path, **kwargs):
+            if method == "GET" and path == "/Users/u1/Items":
+                seen_params.append(kwargs["params"])
+                return {"Items": fresh}
+            raise AssertionError((method, path))
+
+        self.f.emby._request = AsyncMock(side_effect=request)
+        said = await self.say("Что есть из свежих фильмов, сериалов?")
+        self.assertIn("Свежие поступления в Эмби", said)
+        self.assertIn("Камбэк. В лето", said)
+        self.assertNotIn("Старое", said)
+        self.assertEqual(seen_params[0]["SortBy"], "DateCreated")
+        self.assertEqual(seen_params[0]["SortOrder"], "Descending")
+        ctx = self.f.a.store.context("speaker")
+        self.assertEqual(ctx.get("pending"), "media_choice")
+        self.assertEqual([c["Id"] for c in ctx["choices"]], ["new1", "new2"])
+        self.f.emby.execute.assert_not_called()
+        self.session._music_command.assert_not_awaited()
+
+    async def test_fresh_emby_separates_series_question_from_movies(self):
+        async def request(method, path, **kwargs):
+            return {"Items": [{"Id": "s1", "Name": "Дорогуша", "Type": "Series", "ProductionYear": 2024,
+                               "UserData": {"Played": False}}]}
+
+        self.f.emby._request = AsyncMock(side_effect=request)
+        said = await self.say("Какие свежие сериалы есть в Эмби?")
+        self.assertIn("Дорогуша", said)
+        params = self.f.emby._request.await_args.kwargs["params"]
+        self.assertEqual(params["IncludeItemTypes"], "Series")
+
     async def test_identical_music_title_requires_clarification_then_uses_prior_title(self):
         self.session.svc.music.has_exact_catalog_title.return_value = True
         self.assertIn("в Эмби или музыку в ЗГПД", await self.say("Включи Форсаж"))

@@ -1706,6 +1706,11 @@ class Assistant:
                 r"(?:подбер|предлож|посовет|глян|посмотр|что[-\s]нибудь|что[-\s]то\b|вариант|чем[-\s]посмотреть|что[-\s]включить"
                 r"|лучше\s+(?:давай\s+)?(?:что|посмотр|глян|подбер|предлож|посовет|комеди|боевик|фантаст|триллер|ужас|драм|мульт))", t):
             return await self.suggest(device, t, text, dialog)
+        if (re.search(r"\b(?:свеж\w*|новинк\w*|новеньк\w*|нов\w* поступлен\w*|нов\w+ (?:фильм\w*|сериал\w*)|"
+                      r"(?:только что|недавно) (?:добав\w*|появил\w*))", t)
+                and re.search(r"фильм\w*|сериал\w*|кино|библиотек\w*|эмби", t)
+                and not re.search(r"новост\w*|погод\w*|курс\w*|прокат\w*|кинотеатр\w*|афиш\w*|релиз\w*|выход\w*|выйд\w*|вышл\w*", t)):
+            return await self.fresh(device, t, dialog)
         if re.search(r"\b(?:посоветуй|подбери|что посмотреть)\b", t) and re.search(r"фильм|сериал|посмотреть|комеди|боевик|триллер|ужас|фантаст|мульт", t):
             return await self.recommend(device, t, dialog)
         if re.search(r"не досмотрел|не досмотрела|не смотрел до конца|не смотрела до конца|брошенн", t):
@@ -2530,6 +2535,30 @@ class Assistant:
         except Exception:
             log.exception("Рекомендации Emby недоступны")
             return Reply("Сейчас не удалось прочитать библиотеку Emby.")
+
+    async def fresh(self, device, text, dialog=None):
+        """Свежие поступления библиотеки Эмби по дате добавления; ничего не запускает."""
+        try:
+            cfg = json.loads(self.svc.emby.account.read_text())
+            uid = cfg["user_id"]
+            movies, series = "фильм" in text, "сериал" in text
+            kinds = "Movie,Series" if (movies and series) or not (movies or series) else "Series" if series else "Movie"
+            result = await self.svc.emby._request("GET", f"/Users/{uid}/Items", params={
+                "Recursive": "true", "IncludeItemTypes": kinds, "SortBy": "DateCreated",
+                "SortOrder": "Descending", "Limit": 30,
+                "Fields": "DateCreated,ProductionYear,UserData"})
+            items = [i for i in result.get("Items", []) if not (i.get("UserData") or {}).get("Played")]
+            items = items[:3]
+            if not items:
+                return Reply("Свежих непросмотренных поступлений в Эмби не нашла.")
+            choices = [{k: i[k] for k in ("Id", "Name", "Type", "ProductionYear") if k in i} for i in items]
+            self.store.set_context(device, pending="media_choice", choices=choices, dialog=dialog)
+            head = "; ".join(f"{j + 1}: {i['Name']}" + (f" ({i['ProductionYear']})" if i.get("ProductionYear") else "")
+                             for j, i in enumerate(items))
+            return Reply("Свежие поступления в Эмби: " + head + ". Какой включить?", True)
+        except Exception:
+            log.exception("Свежие поступления Эмби недоступны")
+            return Reply("Сейчас не удалось прочитать библиотеку Эмби.")
 
     async def unwatched(self, device, dialog=None):
         """Начатое, но не досмотренное: список и выбор номера как в рекомендациях."""
