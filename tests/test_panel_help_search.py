@@ -34,6 +34,7 @@ QUERIES = [
     ("приватный режим", "приватный режим"),
     ("повтори", "повтори"),
     ("рассуждения", "рассуждений"),
+    ("пылесос", "пылесос"),
 ]
 
 
@@ -158,7 +159,7 @@ class HelpSearchTests(unittest.TestCase):
 
     def test_title_matches_rank_before_answer_only_matches(self):
         page = self.open_help(390, 844)
-        for query in ("таймер", "заметка", "погода"):
+        for query in ("таймер", "заметка", "погода", "пылесос"):
             results = self.search(page, query)
             self.assertTrue(results, query)
             self.assertIn(query[:5], results[0].lower(), (query, results[:3]))
