@@ -237,6 +237,12 @@ class VoiceIntentTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn("завтра", said)
                 self.assertIn("записанных событий", said)
 
+    async def test_what_watching_with_idle_tv_replies_honestly(self):
+        for phrase in ("Что я смотрю?", "Что я сейчас смотрю?"):
+            with self.subTest(phrase=phrase):
+                said = await self.say(phrase)
+                self.assertIn("ничего не воспроизводится", said.lower())
+
     async def test_identical_music_title_requires_clarification_then_uses_prior_title(self):
         self.session.svc.music.has_exact_catalog_title.return_value = True
         self.assertIn("в Эмби или музыку в ЗГПД", await self.say("Включи Форсаж"))

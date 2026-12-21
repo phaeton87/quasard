@@ -1591,6 +1591,12 @@ class UniproxySession:
                 return
             return await self._answer_music(ref, request_id, seq, ("seek", str(move.seconds)))
         tv_command = track_command or emby.match(text, active=tv_active)
+        if (tv_command is None and track_command is None and not tv_active
+                and re.fullmatch(r"что (?:я )?(?:сейчас )?смотрю", text.strip().rstrip("?.!").lower())):
+            await self._speak_sentences(ref, request_id, seq,
+                _aiter(["Сейчас на телевизоре ничего не воспроизводится."]), [],
+                listen_on_question=False)
+            return
         # Emby also recognizes a bare "что играет" when a screen is active.
         # Explicit video questions never match the music status intent.
         if (tv_command and tv_command.action == "what" and music_cmd == ("what", "")
