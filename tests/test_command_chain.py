@@ -59,6 +59,21 @@ class ParseTests(unittest.TestCase):
                 self.assertIsNotNone(chain)
                 self.assertEqual([s.kind for s in chain.steps], ["read", "timer"])
 
+
+    def test_local_intent_and_read_questions_continue_chain(self):
+        for phrase, kinds in (
+                ("Какой курс доллара и поставь таймер на пять минут", ["read", "timer"]),
+                ("Сколько дней до Нового года и поставь таймер на пять минут", ["clock", "timer"]),
+                ("Сколько дней до лета и поставь таймер на пять минут", ["clock", "timer"]),
+                ("Какое число будет завтра и поставь таймер на пять минут", ["clock", "timer"]),
+                ("Который час в Москве и поставь таймер на пять минут", ["clock", "timer"]),
+                ("Что в расписании и поставь таймер на пять минут", ["read", "timer"]),
+                ("Что у меня по планам на завтра и поставь таймер на пять минут", ["read", "timer"])):
+            with self.subTest(phrase=phrase):
+                chain = parse(phrase, TZ)
+                self.assertIsNotNone(chain)
+                self.assertEqual([s.kind for s in chain.steps], kinds)
+
     def test_room_order_and_mode(self):
         for request, want in (
                 ("Помой кухню, коридор и спальню", ["кухня:mop", "коридор:mop", "спальня:mop"]),
@@ -125,6 +140,29 @@ class VoiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.jobs()), 1)
         self.assertAlmostEqual(self.jobs()[0]["due"], time.time() + 300, delta=2)
         self.tv.execute.assert_not_awaited()
+
+    async def test_read_questions_and_timer_in_one_chain(self):
+        for phrase, head in (
+                ("Сколько дней до Нового года и поставь таймер на пять минут", "До Нового года осталось"),
+                ("Который час в Москве и поставь таймер на пять минут", "В Москве сейчас"),
+                ("Что в расписании и поставь таймер на пять минут", "На сегодня записанных событий"),
+                ("Что у меня по планам на завтра и поставь таймер на пять минут", "На завтра записанных событий")):
+            old = {j["id"] for j in self.jobs()}
+            with self.subTest(phrase=phrase):
+                answer = await self.say(phrase)
+                self.assertIn(head, answer)
+                self.assertIn("Таймер на пять минут запущен.", answer)
+            created = [j for j in self.jobs() if j["id"] not in old]
+            self.assertEqual(len(created), 1)
+
+    async def test_currency_and_timer_chain_runs_both(self):
+        from unittest.mock import patch
+        with patch("alice_server.webtools.context_for", new_callable=AsyncMock,
+                   return_value="Курс: тестовый.") as rates:
+            answer = await self.say("Какой курс доллара и поставь таймер на пять минут")
+        rates.assert_awaited_once()
+        self.assertIn("Курс: тестовый.", answer)
+        self.assertIn("Таймер на пять минут запущен.", answer)
 
     async def test_news_and_timer_chain_runs_both(self):
         from unittest.mock import patch

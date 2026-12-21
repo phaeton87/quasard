@@ -68,6 +68,8 @@ _NEWS = re.compile(
     r"(?:(?:последние|свежие|сейчас|кратко|главные) )?(?:новости|новостей)(?: .{1,40})?$"
     r"|^(?:что (?:сейчас )?(?:случилось|происходит)|что нового)(?: в мире| сегодня| за сегодня)?$"
 )
+# Валютные вопросы: assistant.handle сам отвечает через webtools.context_for.
+_CURRENCY = re.compile(r"\b(?:курс\w*|доллар\w*|евро|юан\w*|валют\w*)\b", re.I)
 _VIDEO = {"on", "off", "pause", "resume", "stop", "start", "seek", "louder", "quieter",
           "mute", "unmute", "volume", "sub_on", "sub_off", "sub_eng", "audio", "next", "prev",
           "what", "remaining", "volume_get", "intro"}
@@ -170,7 +172,14 @@ def _step(raw, previous, tz):
         text = "состояние лотка"
     if text in ("где пылесос", "состояние пылесоса", "заряд пылесоса"):
         text = "что с пылесосом"
-    if text in _READ or _NEWS.match(text):
+    try:
+        from datetime import datetime as _datetime
+        from zoneinfo import ZoneInfo as _ZoneInfo
+        from .agenda import request as _agenda_request
+        agenda_hit = bool(_agenda_request(text, _datetime.now(_ZoneInfo(tz))))
+    except Exception:
+        agenda_hit = False
+    if agenda_hit or text in _READ or _NEWS.match(text) or _CURRENCY.search(text):
         return Step("read", text)
     if lotok.match(text):
         return Step("tray")
@@ -194,7 +203,11 @@ def _step(raw, previous, tz):
     if local and local.directives and all(d["name"] in ("sound_louder", "sound_quiter", "sound_set_level")
                                           for d in local.directives):
         return Step("volume", tuple(local.directives))
-    if local and local.text.startswith(("Сейчас ", "Сегодня ")):
+    if local and local.text and not local.directives and (
+            local.text.startswith(("Сейчас ", "Сегодня ", "Завтра ", "Послезавтра ", "Вчера ", "Позавчера ",
+                                   "Через неделю ", "Новый год ", "До "))
+            or re.match(r"^В .+ сейчас ", local.text)):
+        # Только часы/дата/календарь; отговорки вроде «Светильник не подключён» обязаны остаться fail-closed.
         return Step("clock", text)
     music = intents.match_music(text)
     if music and music[0] in _MUSIC and re.search(r"\b(?:музык\w*|трек\w*|песн\w*|волн\w*|очереди)\b", text):
