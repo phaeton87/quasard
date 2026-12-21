@@ -138,6 +138,20 @@ class VoiceIntentTests(unittest.IsolatedAsyncioTestCase):
         params = self.f.emby._request.await_args.kwargs["params"]
         self.assertEqual(params["IncludeItemTypes"], "Series")
 
+    async def test_torrmon_voice_help_lists_commands_without_emby_requests(self):
+        self.f.emby._request = AsyncMock(side_effect=AssertionError("no Emby request expected"))
+        said = await self.say("Что ты умеешь в TorrMon?")
+        self.assertIn("TorrMon", said)
+        self.assertIn("озвучки", said)
+        self.assertIn("Скачай три серии вперёд", said)
+        self.f.emby.execute.assert_not_called()
+        self.session._music_command.assert_not_awaited()
+
+    async def test_general_voice_help_mentions_torrmon(self):
+        said = await self.say("что ты умеешь")
+        self.assertIn("TorrMon", said)
+        self.assertIn("таймеры", said)
+
     async def test_identical_music_title_requires_clarification_then_uses_prior_title(self):
         self.session.svc.music.has_exact_catalog_title.return_value = True
         self.assertIn("в Эмби или музыку в ЗГПД", await self.say("Включи Форсаж"))

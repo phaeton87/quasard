@@ -1036,6 +1036,10 @@ class Assistant:
             return self._dictated_reminder(device, dictated, dialog, event)
         from . import torrmon
         if not self.ringing.get(device):
+            t_help = normal(text)
+            if re.search(r"\b(?:torrmon|торр?мон\w*)\b", t_help) and re.search(
+                    r"\b(?:что|какие|как)\b.*\b(?:умеешь|умеет|можешь|может|команды|делать)\b|\b(?:помощь|справка)\b", t_help):
+                return Reply(torrmon.HELP)
             response = await torrmon.dialogue(device, text, dialog)
             if response is not None:
                 return Reply(str(response), listen=bool(getattr(response, "ticket", "")))
@@ -1716,7 +1720,7 @@ class Assistant:
         if re.search(r"не досмотрел|не досмотрела|не смотрел до конца|не смотрела до конца|брошенн", t):
             return await self.unwatched(device, dialog)
         if t in ("какие есть функции", "что ты умеешь", "помощь", "голосовые команды"):
-            return Reply("Могу ставить таймеры, будильники и напоминания, вести покупки, дела и заметки, запоминать вещи, считать и помогать готовить. Управляю музыкой, телевизором, Emby, пылесосом и лотком. Слежу за расходниками лотка: скажи «что с расходниками». Для разговора скажи: давай поговорим. Панель на телефоне — по логину и паролю.")
+            return Reply("Могу ставить таймеры, будильники и напоминания, вести покупки, дела и заметки, запоминать вещи, считать и помогать готовить. Управляю музыкой, телевизором, Emby, пылесосом и лотком. Слежу за расходниками лотка: скажи «что с расходниками». Спрашивай про сериалы, озвучки и загрузки TorrMon — скажи «что ты умеешь в TorrMon». Для разговора скажи: давай поговорим. Панель на телефоне — по логину и паролю.")
         from .knowledge import lookup
         fact = lookup(t)
         if fact:
