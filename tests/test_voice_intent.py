@@ -200,6 +200,35 @@ class VoiceIntentTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(phrase=phrase):
                 self.assertFalse(help_request(phrase), phrase)
 
+    async def test_repeat_and_conversation_phrasings(self):
+        self.f.a.record("speaker", "который час", "Сейчас двадцать часов.")
+        for phrase in ("Повтори ещё раз", "Скажи ещё раз", "Повтори последний ответ", "Повтори что сказала"):
+            with self.subTest(phrase=phrase):
+                self.assertIn("Сейчас двадцать часов.", await self.say(phrase))
+        self.f.a.store.set_context("speaker")
+        said = await self.say("Давай поболтаем")
+        self.assertIn("на уме", said)
+
+    def test_repeat_and_conversation_matchers(self):
+        from alice_server.assistant import conversation_request, repeat_request
+        for phrase in ("повтори", "повтори ответ", "повтори еще раз", "повтори последний ответ",
+                       "повтори что сказала", "скажи еще раз", "еще раз", "что ты сказала",
+                       "что ты ответила", "что ты сказала последнее"):
+            with self.subTest(phrase=phrase):
+                self.assertTrue(repeat_request(phrase), phrase)
+        for phrase in ("повтори за мной", "скажи что-нибудь", "что ты сказала о погоде", "еще разок",
+                       "что ты говорила"):
+            with self.subTest(phrase=phrase):
+                self.assertFalse(repeat_request(phrase), phrase)
+        for phrase in ("давай поговорим", "давай поболтаем", "хочу поговорить", "поболтай со мной",
+                       "режим собеседника", "поговорим", "давай пообщаемся", "хочу поболтать с тобой"):
+            with self.subTest(phrase=phrase):
+                self.assertTrue(conversation_request(phrase), phrase)
+        for phrase in ("давай поговорим о фильмах", "поговори со мной о погоде",
+                       "хочу поговорить с тобой о жизни", "поговорим позже"):
+            with self.subTest(phrase=phrase):
+                self.assertFalse(conversation_request(phrase), phrase)
+
     async def test_identical_music_title_requires_clarification_then_uses_prior_title(self):
         self.session.svc.music.has_exact_catalog_title.return_value = True
         self.assertIn("в Эмби или музыку в ЗГПД", await self.say("Включи Форсаж"))

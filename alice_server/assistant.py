@@ -153,6 +153,28 @@ def help_request(t):
         t))
 
 
+_REPEAT_RE = re.compile(
+    r"(?:повтори(?: (?:ответ|это|еще раз|последн\w+(?: ответ| сказанное)?|"
+    r"что сказала|что ты сказала))?|"
+    r"скажи еще раз|еще раз|"
+    r"что ты (?:сказала|ответила)(?: последн\w+)?)")
+
+_CONVERSATION_RE = re.compile(
+    r"(?:давай |хочу |можно )?(?:поговорим|поболтаем|пообщаемся|поговорить|поболтать|пообщаться)"
+    r"(?: со мной| с тобой)?|"
+    r"поболтай со мной|поговори со мной|режим собеседника")
+
+
+def repeat_request(t):
+    """«Повтори ещё раз», «скажи ещё раз», «что ты говорила?» → повторить последний ответ."""
+    return bool(_REPEAT_RE.fullmatch(t))
+
+
+def conversation_request(t):
+    """«Давай поболтаем», «хочу поговорить», «режим собеседника» → разговорный режим."""
+    return bool(_CONVERSATION_RE.fullmatch(t))
+
+
 @dataclass
 class Reply:
     text: str
@@ -1333,14 +1355,14 @@ class Assistant:
             if not rows:
                 return Reply("За последние сутки ничего не объявляла.", True)
             return Reply("Недавно объявляла: " + "; ".join((r["text"] or "объявление")[:120] for r in rows[:5]) + ".", True)
-        if t in ("повтори", "повтори ответ", "еще раз", "что ты сказала"):
+        if repeat_request(t):
             last = self.last_answers.get(device) or self.store.setting(device, "last_answer", "")
             return Reply(last or "Пока нечего повторить.", self.conversational(device))
         if t in ("продолжи", "возобнови") and ctx.get("job_id"):
             job = self.store.job(ctx["job_id"], device)
             if job and job["status"] == "paused":
                 return await self.handle(device, "продолжи таймер " + job["label"], dialog=dialog)
-        if t in ("давай поговорим", "поболтай со мной", "режим собеседника", "поговори со мной"):
+        if conversation_request(t):
             self.store.set_setting(device, "conversation_until", time.time() + 300)
             self.store.set_setting(device, "conversation_auto", False)
             return Reply("Давай. Что у тебя на уме?", True)
