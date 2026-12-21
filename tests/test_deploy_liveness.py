@@ -7,6 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 import importlib.util
 import unittest
+from unittest.mock import patch
 
 TOOLS = Path(__file__).resolve().parents[1] / "tools"
 
@@ -80,6 +81,36 @@ class DeployLivenessFresh(unittest.TestCase):
 
     def test_fresh_unknown_enter_epoch_is_fresh_no_signal(self):
         self.assertTrue(self.mod.fresh(9999.0, 0.0))  # время старта неизвестно -> не шумим
+
+    def test_enter_epoch_uses_monotonic_subseconds(self):
+        mod = self.mod
+        base = mod.parse_ts("Mon 2026-12-21 19:47:03 MSK")
+        precise = base + 0.799
+        now, mono_now = precise + 40.0, 10000.0
+        mono_us = int((precise - (now - mono_now)) * 1_000_000)
+        fields = {"ActiveEnterTimestamp": "Mon 2026-12-21 19:47:03 MSK",
+                  "ActiveEnterTimestampMonotonic": str(mono_us)}
+        with patch.object(mod, "svc_field", side_effect=lambda u, f: fields.get(f, "")), \
+                patch.object(mod.time, "time", return_value=now), \
+                patch.object(mod.time, "monotonic", return_value=mono_now):
+            got = mod.enter_epoch_for("kolonka-bridge.service")
+        self.assertAlmostEqual(got, precise, places=3)
+
+    def test_enter_epoch_falls_back_when_monotonic_missing_or_wrong(self):
+        mod = self.mod
+        base_ts = "Mon 2026-12-21 19:47:03 MSK"
+        base = mod.parse_ts(base_ts)
+        for mono in ("", "0", "not-a-number"):
+            fields = {"ActiveEnterTimestamp": base_ts, "ActiveEnterTimestampMonotonic": mono}
+            with patch.object(mod, "svc_field", side_effect=lambda u, f: fields.get(f, "")):
+                self.assertEqual(mod.enter_epoch_for("u"), base)
+        fields = {"ActiveEnterTimestamp": "", "ActiveEnterTimestampMonotonic": "123"}
+        with patch.object(mod, "svc_field", side_effect=lambda u, f: fields.get(f, "")):
+            self.assertEqual(mod.enter_epoch_for("u"), 0.0)
+
+    def test_same_second_edit_is_fresh_only_when_precise_start_is_later(self):
+        self.assertTrue(self.mod.fresh(100.075, 100.799))   # файл записан до старта в ту же секунду
+        self.assertFalse(self.mod.fresh(100.999, 100.799))  # файл записан после старта
 
 
 class ValidationInventoryMath(unittest.TestCase):

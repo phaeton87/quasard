@@ -170,6 +170,29 @@ def fresh(file_mtime: float, enter_epoch: float) -> bool:
     return file_mtime <= enter_epoch
 
 
+def enter_epoch_for(unit: str) -> float:
+    """Время старта службы по возможности с долями секунды.
+
+    systemd печатает ActiveEnterTimestamp с точностью до секунды, а mtime файла
+    имеет доли. Если правка и рестарт попали в одну секунду, файл выглядит
+    «новее» старта, хотя процесс уже загрузил эти байты. Рядом systemd отдаёт
+    ActiveEnterTimestampMonotonic (микросекунды от загрузки): эпоха = сейчас −
+    monotonic() + значение. Если поле отсутствует или расходится с округлённой
+    меткой больше чем на 1.5 с, возвращаем прежнее секундное значение.
+    """
+    base = parse_ts(svc_field(unit, "ActiveEnterTimestamp"))
+    if not base:
+        return 0.0
+    try:
+        mono = int(svc_field(unit, "ActiveEnterTimestampMonotonic")) / 1_000_000.0
+    except (TypeError, ValueError):
+        return base
+    precise = time.time() - time.monotonic() + mono
+    if abs(precise - base) <= 1.5:
+        return precise
+    return base
+
+
 def script_from_pid(pid):
     if not pid or not pid.isdigit():
         return "", 0.0
@@ -469,7 +492,7 @@ def main():
     for u in sorted(units):
         state = svc_field(u, "ActiveState")
         enter = svc_field(u, "ActiveEnterTimestamp")
-        enter_epoch = parse_ts(enter)
+        enter_epoch = enter_epoch_for(u)
         pid = svc_field(u, "MainPID")
         script, mt = script_from_pid(pid)
         verdict = "n/a"
@@ -495,7 +518,7 @@ def main():
         u = bridge_units[0]
         state = svc_field(u, "ActiveState")
         enter = svc_field(u, "ActiveEnterTimestamp")
-        enter_epoch = parse_ts(enter)
+        enter_epoch = enter_epoch_for(u)
         all_fresh, worst = True, ""
         verdict = "n/a"
         if state == "active":
