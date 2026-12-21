@@ -291,11 +291,19 @@ def match(text: str, active: bool = False) -> Command | None:
         rest = re.sub(r"^просто\s+", "", rest)
         rest = re.sub(r"[,\s]+(?:не включай|не запускай|не воспроизводь|чтобы не включала|чтоб не включала|"
                       r"без запуска|просто так)\s*[.!]?$", "", rest).strip(" ,.")
+        # «на торрентах», «на торнтах» (ASR): источник, которого у Эмби нет,
+        # не часть названия — снимаем такую подсказку в начале запроса.
+        rest = re.sub(r"^(?:(?:на|в|с|из|по)\s+)?тор[рн]?[а-я]{0,5}т\w*\s+", "", rest)
         kind = ""
         km = re.fullmatch(r"(фильм\w*|сериал\w*)\s*(?:про\s+)?(.*)", rest)
         if km:
             kind = "Movie" if km.group(1).startswith("фильм") else "Series"
             rest = km.group(2).strip()
+        # «Найди ... фильм»: тип может стоять в конце, а не только в начале.
+        tail = re.search(r"\s+(фильм\w*|сериал\w*|кино)\s*$", rest)
+        if tail and not kind:
+            kind = "Series" if tail.group(1).startswith("сериал") else "Movie"
+            rest = rest[:tail.start()].strip()
         # Пара «сезон/серия» ищется по цифрам: числа словами и в естественном, и в прямом порядке.
         season = episode = 0
         numbered = spoken_numbers(rest)

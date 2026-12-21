@@ -512,6 +512,16 @@ class EmbyPhraseTests(unittest.TestCase):
         self.assertIsNone(match("найди песню дуршлаг"))
         self.assertEqual(match("включи фильм форсаж").action, "play")
 
+    def test_find_strips_torrent_hint_and_trailing_type(self):
+        cmd = match("найди на торнтах камбэк в лето фильм")
+        self.assertEqual((cmd.action, cmd.kind, cmd.title), ("find", "Movie", "камбэк в лето"))
+        cmd = match("поищи на торрентах сериал во все тяжкие")
+        self.assertEqual((cmd.action, cmd.kind, cmd.title), ("find", "Series", "во все тяжкие"))
+        cmd = match("найди в эмби на торрентах камбэк в лето")
+        self.assertEqual((cmd.action, cmd.kind, cmd.title), ("find", "", "камбэк в лето"))
+        cmd = match("найди фильм космос")
+        self.assertEqual((cmd.action, cmd.kind, cmd.title), ("find", "Movie", "космос"))
+
     def test_find_natural_orders_and_plurals(self):
         cmd = match("найди форсаж в эмби")
         self.assertEqual((cmd.action, cmd.kind, cmd.title), ("find", "", "форсаж"))
