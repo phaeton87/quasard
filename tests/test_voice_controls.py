@@ -200,6 +200,42 @@ class ClockTests(unittest.TestCase):
                              "Новый год — первое января две тысячи двадцать восьмого года.")
 
 
+
+    def test_relative_dates_and_countdowns_use_system_clock(self):
+        moment = datetime(2026, 12, 22, 12, 0, tzinfo=timezone.utc)
+        expected = {
+            "Какое число будет завтра?": "Завтра среда, двадцать третье декабря две тысячи двадцать шестого года.",
+            "Какая дата завтра?": "Завтра среда, двадцать третье декабря две тысячи двадцать шестого года.",
+            "Какой день недели будет завтра?": "Завтра среда, двадцать третье декабря две тысячи двадцать шестого года.",
+            "Какое число будет послезавтра?": "Послезавтра четверг, двадцать четвёртое декабря две тысячи двадцать шестого года.",
+            "Какое число было вчера?": "Вчера — понедельник, двадцать первое декабря две тысячи двадцать шестого года.",
+            "Какой день недели был вчера?": "Вчера — понедельник, двадцать первое декабря две тысячи двадцать шестого года.",
+            "Какое число было позавчера?": "Позавчера — воскресенье, двадцатое декабря две тысячи двадцать шестого года.",
+            "Какая дата через неделю?": "Через неделю — вторник, двадцать девятое декабря две тысячи двадцать шестого года.",
+            "Сколько дней до конца года?": "До конца года осталось девять дней.",
+            "Сколько дней осталось до конца года?": "До конца года осталось девять дней.",
+            "Сколько дней до лета?": "До лета осталось сто шестьдесят один день.",
+            "Сколько дней до весны?": "До весны осталось шестьдесят девять дней.",
+            "Сколько дней до осени?": "До осени осталось двести пятьдесят три дня.",
+            "Сколько дней до зимы?": "До зимы осталось триста сорок четыре дня.",
+        }
+        with patch("alice_server.intents.datetime") as clock:
+            clock.now.side_effect = lambda tz: moment.astimezone(tz)
+            for phrase, answer in expected.items():
+                with self.subTest(phrase=phrase):
+                    result = intents.match(phrase)
+                    self.assertIsNotNone(result)
+                    self.assertEqual(result.text, answer)
+                    self.assertFalse(any(c.isdigit() for c in result.text))
+        boundary = datetime(2026, 12, 31, 22, 30, tzinfo=timezone.utc)  # в Москве уже 1 января
+        with patch("alice_server.intents.datetime") as clock:
+            clock.now.side_effect = lambda tz: boundary.astimezone(tz)
+            self.assertEqual(intents.match("Какое число будет завтра?", timezone="UTC").text,
+                             "Завтра пятница, первое января две тысячи двадцать седьмого года.")
+            self.assertEqual(intents.match("Какое число будет завтра?").text,
+                             "Завтра суббота, второе января две тысячи двадцать седьмого года.")
+
+
 class WakeAckTests(unittest.IsolatedAsyncioTestCase):
     async def test_native_spotter_on_other_connection_marks_recent_voice_only(self):
         import time
