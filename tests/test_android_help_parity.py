@@ -47,6 +47,13 @@ class HelpContentParityTests(unittest.TestCase):
         self.assertEqual(actual, expected,
                          "HelpContent.java устарел — перезапусти tools/gen_android_help.py")
 
+    def test_torrmon_help_reached_android(self):
+        with open(HELP_JAVA, encoding="utf-8") as f:
+            content = f.read()
+        for anchor in ("TorrMon: сериалы, озвучки и загрузки", "скачай три серии вперёд",
+                       "какие озвучки есть у этой серии?", "больше не скачивай этот сериал автоматически"):
+            self.assertIn(anchor, content)
+
     def test_round53_phrases_reached_android(self):
         with open(HELP_JAVA, encoding="utf-8") as f:
             content = f.read()
