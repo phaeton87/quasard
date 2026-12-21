@@ -237,6 +237,41 @@ class ClockTests(unittest.TestCase):
 
 
 
+
+    def test_fixed_holiday_countdowns(self):
+        moment = datetime(2026, 12, 22, 12, 0, tzinfo=timezone.utc)
+        expected = {
+            "Сколько дней до 8 марта?": "До восьмого марта осталось семьдесят шесть дней.",
+            "Сколько дней осталось до 8 марта?": "До восьмого марта осталось семьдесят шесть дней.",
+            "Сколько дней до 23 февраля?": "До двадцать третьего февраля осталось шестьдесят три дня.",
+            "Сколько дней до 1 мая?": "До первого мая осталось сто тридцать дней.",
+            "Сколько дней до 9 мая?": "До девятого мая осталось сто тридцать восемь дней.",
+            "Сколько дней до 1 сентября?": "До первого сентября осталось двести пятьдесят три дня.",
+            "Сколько дней до 31 декабря?": "До тридцать первого декабря осталось девять дней.",
+            "Сколько дней до 14 февраля?": "До четырнадцатого февраля осталось пятьдесят четыре дня.",
+            "Сколько дней до 12 апреля?": "До двенадцатого апреля осталось сто одиннадцать дней.",
+            "Сколько дней до 12 июня?": "До двенадцатого июня осталось сто семьдесят два дня.",
+            "Сколько дней до 4 ноября?": "До четвертого ноября осталось триста семнадцать дней.",
+            "Сколько дней до 1 января?": "До первого января осталось десять дней.",
+            "Сколько дней до дня победы?": "До девятого мая осталось сто тридцать восемь дней.",
+            "Сколько дней до Рождества?": "До Рождества осталось шестнадцать дней.",
+        }
+        with patch("alice_server.intents.datetime") as clock:
+            clock.now.side_effect = lambda tz: moment.astimezone(tz)
+            for phrase, answer in expected.items():
+                with self.subTest(phrase=phrase):
+                    result = intents.match(phrase)
+                    self.assertIsNotNone(result)
+                    self.assertEqual(result.text, answer)
+                    self.assertFalse(any(c.isdigit() for c in result.text))
+        with patch("alice_server.intents.datetime") as clock:
+            clock.now.side_effect = lambda tz: datetime(2027, 3, 8, 12, 0, tzinfo=timezone.utc).astimezone(tz)
+            self.assertEqual(intents.match("Сколько дней до 8 марта?").text, "Сегодня восьмое марта.")
+        with patch("alice_server.intents.datetime") as clock:
+            clock.now.side_effect = lambda tz: datetime(2027, 3, 9, 12, 0, tzinfo=timezone.utc).astimezone(tz)
+            self.assertEqual(intents.match("Сколько дней до 8 марта?").text,
+                             "До восьмого марта осталось триста шестьдесят пять дней.")
+
     def test_city_time_questions_use_city_timezone(self):
         moment = datetime(2026, 12, 7, 15, 12, tzinfo=timezone.utc)
         expected = {
