@@ -21,6 +21,20 @@ class StationTests(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(parse(text), ("today", ""))
 
+    def test_particles_zhe_ka_i_politeness_are_ignored(self):
+        for text, intent, term in [
+            ("Скачай же три серии вперёд", "refill-three", ""),
+            ("Скачай-ка три серии вперёд", "refill-three", ""),
+            ("Скачай, пожалуйста, три серии вперёд", "refill-three", ""),
+            ("Какие же сериалы я жду?", "waiting", ""),
+            ("Что же сегодня вышло из моих сериалов?", "today", ""),
+            ("Скачай же последний сезон Клиники", "latest", "Клиника"),
+            ("Поменяй же озвучку на LostFilm", "audio", "lostfilm"),
+            ("Скачай же фильм Дюна и сообщи, когда можно смотреть", "movie-wait", "дюна"),
+        ]:
+            with self.subTest(text=text):
+                self.assertEqual(parse(text), (intent, term))
+
     def test_ordinary_commands_are_not_hijacked(self):
         for text in ("Включи телевизор", "Переключи озвучку на Рэд Хэд Саунд", "Смени озвучку на TVShows", "Запиши заметку поменяй озвучку на LostFilm", "Что сегодня вышло", "Скачай"):
             self.assertIsNone(parse(text))

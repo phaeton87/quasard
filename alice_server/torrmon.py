@@ -96,8 +96,26 @@ def _cinema(text):
                 return "episode-wait", term
 
 
+_PARTICLE_WORD = (r"(?:скачай|загрузи|докачай|включи|поставь|покажи|найди|выключи|убери|отправь|"
+                  r"проверь|поменяй|верни|напомни|спроси|расскажи|подскажи|скажи|"
+                  r"что|как|какие|какой|какая|какое|кто|где|когда|почему|сколько|чего)")
+
+
+def _particles(text):
+    """Частицы «-ка»/«же» и «пожалуйста» не часть запроса TorrMon.
+
+    «же» снимается только после глагола или вопросительного слова, чтобы не
+    ломать смысловые «той же озвучкой», «так же».
+    """
+    text = re.sub(r"\b([а-яё]{2,})-ка\b", r"\1", text)
+    text = re.sub(r"\s*[,;]?\s*пожалуйста\b[,;]?\s*", " ", text)
+    text = re.sub(r"\b(" + _PARTICLE_WORD + r")\s+же\b\s*", r"\1 ", text)
+    return " ".join(text.split())
+
+
 def parse(text):
     text = " ".join(text.casefold().replace("ё", "е").strip(" !?.").split())
+    text = _particles(text)
     if intent := _cinema(text):
         return intent
     if re.fullmatch(r"(?:включи|поставь) следующую серию,? и выключи (?:телевизор|тв) после (?:нее|серии|просмотра)", text):
@@ -157,6 +175,7 @@ _offers = {}
 def _reply(offer, text):
     _, _, token, mode = offer
     clean = " ".join(text.casefold().replace("ё", "е").strip(" !.").split())
+    clean = _particles(clean)
     if re.fullmatch(r"нет|отмена|отмени|не надо|не скачивай|не включай", clean):
         return "clarify", "Хорошо, ничего не меняю."
     if mode == "confirm" and re.fullmatch(r"да|подтверждаю|да подтверждаю|да, подтверждаю|подтверди", clean):
