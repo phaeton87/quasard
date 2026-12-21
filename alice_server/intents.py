@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import re
-from datetime import datetime
+from datetime import date, datetime
 from zoneinfo import ZoneInfo
 from dataclasses import dataclass, field
 
@@ -97,6 +97,13 @@ def match(text: str, timezone: str = "Europe/Moscow") -> IntentResult | None:
         weekdays = ("понедельник", "вторник", "среда", "четверг", "пятница", "суббота", "воскресенье")
         months = ("января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября", "ноября", "декабря")
         return IntentResult(f"Сегодня {weekdays[now.weekday()]}, {_day_words(now.day)} {months[now.month - 1]} {_year_words(now.year)} года.")
+    if re.fullmatch(r"(?:а |ну )?сколько (?:дней |дня |день |суток |времени )?(?:осталось |еще )?до (?:нового года|нового 20\d\d года)", clock_query):
+        now = datetime.now(ZoneInfo(timezone))
+        days = (date(now.year + 1, 1, 1) - now.date()).days
+        return IntentResult(f"До Нового года осталось {_count_words(days)} {_plural(days, 'день', 'дня', 'дней')}.")
+    if re.fullmatch(r"(?:а |ну )?(?:когда|какого числа) (?:будет |наступит |отмечают |празднуют )?новый год", clock_query):
+        now = datetime.now(ZoneInfo(timezone))
+        return IntentResult(f"Новый год — {_day_words(1)} января {_year_words(now.year + 1)} года.")
     if re.fullmatch(r"(?:сейчас )?(?:который (?:сейчас )?час|сколько (?:сейчас )?(?:времени|время)(?: сейчас)?|какое (?:сейчас )?время|текущее время|время(?: сейчас)?)", clock_query):
         now = datetime.now(ZoneInfo(timezone))
         return IntentResult(f"Сейчас {_number(now.hour)} {_plural(now.hour, 'час', 'часа', 'часов')} "
@@ -176,6 +183,15 @@ def _number(n: int, feminine: bool = False) -> str:
     if n < 20:
         return units[n]
     return ["", "", "двадцать", "тридцать", "сорок", "пятьдесят", "шестьдесят", "семьдесят", "восемьдесят", "девяносто"][n // 10] + (" " + units[n % 10] if n % 10 else "")
+
+
+def _count_words(n: int) -> str:
+    """Количественное числительное до 999: «десять дней», «триста шестьдесят пять дней»."""
+    if n < 100:
+        return _number(n)
+    hundreds = ("", "сто", "двести", "триста", "четыреста", "пятьсот", "шестьсот", "семьсот", "восемьсот", "девятьсот")
+    rest = n % 100
+    return hundreds[n // 100] + (" " + _number(rest) if rest else "")
 
 
 def _day_words(day: int) -> str:

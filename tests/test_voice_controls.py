@@ -168,6 +168,38 @@ class ClockTests(unittest.TestCase):
                              "Сегодня четверг, тридцать первое декабря две тысячи двадцать шестого года.")
 
 
+
+    def test_new_year_countdown_and_date_are_deterministic(self):
+        moment = datetime(2026, 12, 22, 12, 0, tzinfo=timezone.utc)
+        with patch("alice_server.intents.datetime") as clock:
+            clock.now.side_effect = lambda tz: moment.astimezone(tz)
+            for phrase in ("Сколько дней до Нового года?", "Сколько осталось до Нового года?",
+                           "Скажи, пожалуйста, сколько дней осталось до Нового года?",
+                           "А сколько дней до нового года?"):
+                with self.subTest(phrase=phrase):
+                    result = intents.match(phrase)
+                    self.assertIsNotNone(result)
+                    self.assertEqual(result.text, "До Нового года осталось десять дней.")
+                    self.assertFalse(any(c.isdigit() for c in result.text))
+            for phrase in ("Когда Новый год?", "Когда будет Новый год?", "Какого числа Новый год?"):
+                with self.subTest(phrase=phrase):
+                    self.assertEqual(intents.match(phrase).text,
+                                     "Новый год — первое января две тысячи двадцать седьмого года.")
+        with patch("alice_server.intents.datetime") as clock:
+            clock.now.side_effect = lambda tz: datetime(2026, 12, 31, 12, 0, tzinfo=timezone.utc).astimezone(tz)
+            self.assertEqual(intents.match("Сколько дней до Нового года?").text,
+                             "До Нового года осталось один день.")
+        boundary = datetime(2026, 12, 31, 22, 30, tzinfo=timezone.utc)  # в Москве уже 1 января
+        with patch("alice_server.intents.datetime") as clock:
+            clock.now.side_effect = lambda tz: boundary.astimezone(tz)
+            self.assertEqual(intents.match("Сколько дней до Нового года?", timezone="UTC").text,
+                             "До Нового года осталось один день.")
+            self.assertEqual(intents.match("Сколько дней до Нового года?").text,
+                             "До Нового года осталось триста шестьдесят пять дней.")
+            self.assertEqual(intents.match("Когда Новый год?").text,
+                             "Новый год — первое января две тысячи двадцать восьмого года.")
+
+
 class WakeAckTests(unittest.IsolatedAsyncioTestCase):
     async def test_native_spotter_on_other_connection_marks_recent_voice_only(self):
         import time
