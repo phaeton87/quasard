@@ -164,14 +164,36 @@ class Emby:
                 await asyncio.sleep(delay)
         raise RuntimeError("Emby на телевизоре не подключился к управлению.")
 
+    @staticmethod
+    def _title_stems(title: str) -> list[str]:
+        """Основы названия без падежного окончания у одного из слов.
+
+        Эмби не склоняет названия: «Включи Гарри Поттера и философский камень»
+        не находит фильм, пока не отсечь «-а» у слова в середине фразы.
+        Пробуем только типичные окончания и слова не короче трёх букв основы.
+        """
+        words = title.split()
+        stems = []
+        for index, word in enumerate(words):
+            for ending in ("ой", "ей", "а", "я", "у", "ю", "ы", "и"):
+                if word.endswith(ending) and len(word) - len(ending) >= 3:
+                    variant = " ".join(words[:index] + [word[: -len(ending)]] + words[index + 1:])
+                    if variant != title and variant not in stems:
+                        stems.append(variant)
+                    break
+        return stems
+
     async def _title_fallback(self, items, uid, title, kind):
-        if items or not re.search(r"[а-я]{4,}[уиы]$", title):
+        if items:
             return items
-        data = await self._request("GET", f"/Users/{uid}/Items", params={
-            "SearchTerm": title[:-1], "Recursive": "true", "IncludeItemTypes": kind,
-            "Fields": "UserData,OriginalTitle,ProductionYear", "Limit": 100,
-        })
-        return data.get("Items", [])
+        for stem in self._title_stems(title)[:4]:
+            data = await self._request("GET", f"/Users/{uid}/Items", params={
+                "SearchTerm": stem, "Recursive": "true", "IncludeItemTypes": kind,
+                "Fields": "UserData,OriginalTitle,ProductionYear", "Limit": 100,
+            })
+            if found := data.get("Items", []):
+                return found
+        return items
 
     async def _play_candidates(self, title: str, kind: str, *, exact_only: bool = False) -> list[dict]:
         cfg = json.loads(self.account.read_text())
@@ -188,6 +210,20 @@ class Emby:
         if year:
             items = [x for x in items if x.get("ProductionYear") == int(year[1])]
         exact = [x for x in items if normal(x["Name"]) == title or normal(x.get("OriginalTitle") or "") == title]
+        if exact_only and not exact:
+            # Падежная форма: точный поиск пуст или мимо. Принимаем только
+            # точное совпадение с основой слова — подстрочные догадки не в счёт.
+            for stem in self._title_stems(title)[:4]:
+                data = await self._request("GET", f"/Users/{cfg['user_id']}/Items", params={
+                    "SearchTerm": stem, "Recursive": "true", "IncludeItemTypes": kind,
+                    "Fields": "UserData,OriginalTitle,ProductionYear", "Limit": 100,
+                })
+                found = data.get("Items", [])
+                if year:
+                    found = [x for x in found if x.get("ProductionYear") == int(year[1])]
+                exact = [x for x in found if normal(x["Name"]) == stem or normal(x.get("OriginalTitle") or "") == stem]
+                if exact:
+                    break
         return exact if exact_only else exact or items
 
     async def exact_playback_titles(self, title: str) -> list[dict]:

@@ -73,6 +73,30 @@ class VoiceIntentTests(unittest.IsolatedAsyncioTestCase):
         self.session._music_command.assert_not_awaited()
         self.assertEqual(self.model, [])
 
+    async def test_genitive_movie_title_plays_on_tv_through_word_stem(self):
+        movie = {"Id": "potter1", "Name": "Гарри Поттер и философский камень",
+                 "Type": "Movie", "ProductionYear": 2001}
+
+        async def request(method, path, **kwargs):
+            if method == "GET" and path == "/Users/u1/Items":
+                term = kwargs["params"]["SearchTerm"]
+                return {"Items": [movie] if term == "гарри поттер и философский камень" else []}
+            if method == "GET" and path == "/Users/u1/Items/potter1":
+                return movie
+            if method == "GET" and path == "/Sessions":
+                return [await self.tv_session()]
+            if method == "POST" and path == "/Sessions/tv-session/Playing":
+                self.played.extend(kwargs["body"]["ItemIds"])
+                return {}
+            raise AssertionError((method, path))
+
+        self.f.emby._request = AsyncMock(side_effect=request)
+        self.played.clear()
+        said = await self.say("Включи Гарри Поттера и философский камень")
+        self.assertIn("Включаю: Гарри Поттер и философский камень", said)
+        self.assertEqual(self.played, ["potter1"])
+        self.session._music_command.assert_not_awaited()
+
     async def test_identical_music_title_requires_clarification_then_uses_prior_title(self):
         self.session.svc.music.has_exact_catalog_title.return_value = True
         self.assertIn("в Эмби или музыку в ЗГПД", await self.say("Включи Форсаж"))

@@ -385,6 +385,43 @@ class EmbyTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(any(p.endswith("/Items/Resume") for p in paths))
         self.assertFalse(any("NextUp" in p for p in paths))
 
+    async def test_genitive_title_finds_movie_through_word_stem(self):
+        movie = {"Id": "hp1", "Name": "Гарри Поттер и философский камень", "Type": "Movie",
+                 "ProductionYear": 2001}
+
+        async def request(method, path, **kwargs):
+            term = kwargs["params"]["SearchTerm"]
+            return {"Items": [movie] if term == "гарри поттер и философский камень" else []}
+
+        self.emby._request = AsyncMock(side_effect=request)
+        found = await self.emby.exact_playback_titles("гарри поттера и философский камень")
+        self.assertEqual([i["Id"] for i in found], ["hp1"])
+        terms = [c.kwargs["params"]["SearchTerm"] for c in self.emby._request.await_args_list]
+        self.assertEqual(terms[0], "гарри поттера и философский камень")
+        self.assertIn("гарри поттер и философский камень", terms)
+
+    async def test_genitive_stem_never_accepts_a_partial_title_in_exact_mode(self):
+        async def request(method, path, **kwargs):
+            term = kwargs["params"]["SearchTerm"]
+            if term == "гарри поттер и философский камень":
+                return {"Items": [{"Id": "hp2", "Name": "Гарри Поттер и философский камень 2",
+                                   "Type": "Movie"}]}
+            return {"Items": []}
+
+        self.emby._request = AsyncMock(side_effect=request)
+        self.assertEqual(await self.emby.exact_playback_titles("гарри поттера и философский камень"), [])
+
+    async def test_find_uses_word_stem_for_inflected_title(self):
+        movie = {"Id": "hp1", "Name": "Гарри Поттер и философский камень", "Type": "Movie",
+                 "ProductionYear": 2001}
+
+        async def request(method, path, **kwargs):
+            ok = kwargs["params"]["SearchTerm"] == "гарри поттер и философский камень"
+            return {"Items": [movie] if ok else []}
+
+        self.emby._request = AsyncMock(side_effect=request)
+        self.assertEqual(await self.emby.find("гарри поттера и философский камень", "Movie"), movie)
+
 
 class EmbyPhraseTests(unittest.TestCase):
     def test_public_commands_under_both_wake_forms(self):
