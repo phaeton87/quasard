@@ -196,6 +196,20 @@ class TomorrowBriefingTests(unittest.IsolatedAsyncioTestCase):
         sunday = agenda.request("планы на выходные", now + timedelta(days=3))
         self.assertEqual((sunday.offset, sunday.days), (0, 1))
 
+    async def test_plan_question_case_forms(self):
+        from alice_server import agenda
+        now = datetime(2026, 12, 21, 12, tzinfo=TZ)
+        for text in ("что у меня по планам на завтра", "что у меня в планах на завтра",
+                     "что у меня по делам на завтра", "что у меня в делах на завтра",
+                     "что у меня в расписании на завтра", "что у меня по расписанию на завтра",
+                     "расскажи про планы на завтра", "расскажи о планах на завтра",
+                     "что по напоминаниям на завтра"):
+            p = agenda.request(text, now)
+            self.assertEqual((p.offset, p.days, p.label), (1, 1, "завтра"), text)
+        for text in ("отмени планы на завтра", "не показывай планы на завтра",
+                     "завтра и послезавтра", "расскажи о погоде на завтра"):
+            self.assertIsNone(agenda.request(text, now), text)
+
     async def test_weekend_midnight_and_evening(self):
         from alice_server import agenda
         now = datetime(2026, 12, 11, 12, tzinfo=TZ)
