@@ -48,6 +48,17 @@ class ParseTests(unittest.TestCase):
                 chain = parse(phrase, TZ)
                 self.assertEqual([s.value for s in chain.steps if s.kind == "read"], want)
 
+
+    def test_news_question_is_read_step_in_chain(self):
+        for phrase in ("Включи новости и поставь таймер на десять минут",
+                       "Какие новости и поставь таймер на пять минут",
+                       "Новости спорта и поставь таймер на пять минут",
+                       "Что нового в мире и поставь таймер на пять минут"):
+            with self.subTest(phrase=phrase):
+                chain = parse(phrase, TZ)
+                self.assertIsNotNone(chain)
+                self.assertEqual([s.kind for s in chain.steps], ["read", "timer"])
+
     def test_room_order_and_mode(self):
         for request, want in (
                 ("Помой кухню, коридор и спальню", ["кухня:mop", "коридор:mop", "спальня:mop"]),
@@ -114,6 +125,17 @@ class VoiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.jobs()), 1)
         self.assertAlmostEqual(self.jobs()[0]["due"], time.time() + 300, delta=2)
         self.tv.execute.assert_not_awaited()
+
+    async def test_news_and_timer_chain_runs_both(self):
+        from unittest.mock import patch
+        with patch("alice_server.webtools.context_for", new_callable=AsyncMock,
+                   return_value="Заголовки: тестовая новость.") as news:
+            response = await self.say("Включи новости и поставь таймер на десять минут")
+        news.assert_awaited_once()
+        self.assertIn("Заголовки: тестовая новость.", response)
+        self.assertIn("Таймер на десять минут запущен.", response)
+        self.assertEqual(len(self.jobs()), 1)
+        self.assertAlmostEqual(self.jobs()[0]["due"], time.time() + 600, delta=2)
 
     async def test_named_timers_and_relative_reminder(self):
         for text, wanted in (
