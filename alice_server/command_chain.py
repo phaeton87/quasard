@@ -205,8 +205,11 @@ def _step(raw, previous, tz):
         return Step("volume", tuple(local.directives))
     if local and local.text and not local.directives and (
             local.text.startswith(("Сейчас ", "Сегодня ", "Завтра ", "Послезавтра ", "Вчера ", "Позавчера ",
-                                   "Через неделю ", "Новый год ", "До "))
-            or re.match(r"^В .+ сейчас ", local.text)):
+                                   "Через неделю ", "Через месяц ", "Новый год ", "До "))
+            or re.match(r"^В .+ сейчас ", local.text)
+            or re.match(r"^[А-ЯЁ][а-яё]+ [а-яё]+ .+ года — (?:понедельник|вторник|среда|четверг|пятница|суббота|воскресенье)\.$", local.text)
+            or re.match(r"^В [а-яё]+ \d{4} года — ", local.text)
+            or re.match(r"^(?:Да|Нет), сегодня (?:понедельник|вторник|среда|четверг|пятница|суббота|воскресенье)\.$", local.text)):
         # Только часы/дата/календарь; отговорки вроде «Светильник не подключён» обязаны остаться fail-closed.
         return Step("clock", text)
     music = intents.match_music(text)

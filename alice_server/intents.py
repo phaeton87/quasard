@@ -108,6 +108,24 @@ _HOLIDAYS = {
 def _date_spelled(d):
     """«среда, двадцать третье декабря две тысячи двадцать шестого года»."""
     return f"{_WEEKDAYS_FULL[d.weekday()]}, {_day_words(d.day)} {_MONTHS_GEN[d.month - 1]} {_year_words(d.year)} года."
+_MONTHS_NOM = ("январь", "февраль", "март", "апрель", "май", "июнь", "июль", "август", "сентябрь", "октябрь", "ноябрь", "декабрь")
+_MONTHS_PREP = ("январе", "феврале", "марте", "апреле", "мае", "июне", "июле", "августе", "сентябре", "октябре", "ноябре", "декабре")
+
+
+def _month_shift(year, month, delta):
+    total = year * 12 + (month - 1) + delta
+    return total // 12, total % 12 + 1
+
+
+def _add_months(d, months):
+    from calendar import monthrange
+    year, month = _month_shift(d.year, d.month, months)
+    return date(year, month, min(d.day, monthrange(year, month)[1]))
+
+
+def _days_in_month(year, month):
+    from calendar import monthrange
+    return monthrange(year, month)[1]
 
 
 # «Который час в Москве?» — предложный падеж → (как назвать, таймзона).
@@ -194,6 +212,69 @@ def match(text: str, timezone: str = "Europe/Moscow") -> IntentResult | None:
         if not days:
             return IntentResult(f"Сегодня {_day_words(day)} {_MONTHS_GEN[month - 1]}.")
         return IntentResult(f"До {label} осталось {_count_words(days)} {_plural(days, 'день', 'дня', 'дней')}.")
+    weekday_q = re.fullmatch(
+        r"(?:в )?(?:какой|какой именно) день недели(?: (был[оа]?|будет|выпадает|приходится|наступает|наступит|отмечается))?"
+        r"(?: (?:на|у))? (.+)", clock_query)
+    if weekday_q:
+        now = datetime.now(ZoneInfo(timezone))
+        tense, tail = weekday_q[1] or "", weekday_q[2].strip()
+        when = None
+        if tail in ("новый год", "нового года"):
+            when = date(now.year + 1, 1, 1)
+        else:
+            dm = re.fullmatch(r"(\d{1,2}) (января|февраля|марта|апреля|мая|июня|июля|августа|сентября|октября|ноября|декабря)"
+                              r"(?: (\d{4})(?: года)?)?", tail)
+            if dm:
+                month = _MONTHS_GEN.index(dm[2]) + 1
+                year = int(dm[3]) if dm[3] else now.year
+                try:
+                    when = date(year, month, int(dm[1]))
+                except ValueError:
+                    when = None
+                if when is not None and not dm[3]:
+                    if tense.startswith("был"):
+                        if when > now.date():
+                            try:
+                                when = date(year - 1, month, when.day)
+                            except ValueError:
+                                when = None
+                    elif when < now.date():
+                        try:
+                            when = date(year + 1, month, when.day)
+                        except ValueError:
+                            when = None
+        if when is not None:
+            titled = _day_words(when.day)
+            return IntentResult(f"{titled[0].upper()}{titled[1:]} {_MONTHS_GEN[when.month - 1]} {_year_words(when.year)} года — "
+                                f"{_WEEKDAYS_FULL[when.weekday()]}.")
+    dim_this = re.fullmatch(r"(?:а |ну )?сколько (?:дней|дня|суток) (?:в|во) (этом|следующем|прошлом) месяце", clock_query)
+    if dim_this:
+        now = datetime.now(ZoneInfo(timezone))
+        year, month = _month_shift(now.year, now.month, {"этом": 0, "следующем": 1, "прошлом": -1}[dim_this[1]])
+        days = _days_in_month(year, month)
+        return IntentResult(f"В {_MONTHS_PREP[month - 1]} {year} года — {_count_words(days)} {_plural(days, 'день', 'дня', 'дней')}.")
+    dim_named = re.fullmatch(r"(?:а |ну )?сколько (?:дней|дня|суток) (?:в|во) ([а-я]+)(?: (\d{4})(?: года)?)?", clock_query)
+    if dim_named and dim_named[1] in _MONTHS_PREP:
+        now = datetime.now(ZoneInfo(timezone))
+        month = _MONTHS_PREP.index(dim_named[1]) + 1
+        year = int(dim_named[2]) if dim_named[2] else now.year
+        if not dim_named[2] and month < now.month:
+            year += 1
+        days = _days_in_month(year, month)
+        return IntentResult(f"В {_MONTHS_PREP[month - 1]} {year} года — {_count_words(days)} {_plural(days, 'день', 'дня', 'дней')}.")
+    if re.fullmatch(r"(?:а |ну )?(?:какой|какой сейчас|сейчас какой) (?:сейчас )?месяц(?: (?:идет|сейчас|на дворе))?", clock_query):
+        now = datetime.now(ZoneInfo(timezone))
+        return IntentResult(f"Сейчас {_MONTHS_NOM[now.month - 1]}.")
+    if re.fullmatch(r"(?:(?:какая|какое|какой) (?:дата|число|день(?: недели)?)|(?:назови|скажи) (?:дату|число|день недели))(?: будет)? через месяц", clock_query):
+        now = datetime.now(ZoneInfo(timezone))
+        return IntentResult("Через месяц — " + _date_spelled(_add_months(now.date(), 1)))
+    today_wd = re.fullmatch(r"(?:а |ну )?сегодня (понедельник|вторник|среда|четверг|пятница|суббота|воскресенье)", clock_query)
+    if today_wd:
+        now = datetime.now(ZoneInfo(timezone))
+        actual = _WEEKDAYS_FULL[now.weekday()]
+        if actual == today_wd[1]:
+            return IntentResult(f"Да, сегодня {actual}.")
+        return IntentResult(f"Нет, сегодня {actual}.")
     city_time = re.fullmatch(
         r"(?:а |ну )?(?:который (?:сейчас )?час|сколько (?:сейчас )?(?:времени|время)|какое (?:сейчас )?время) (?:в|во) (.+)",
         clock_query)
