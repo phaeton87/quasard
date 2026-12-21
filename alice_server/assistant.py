@@ -113,6 +113,29 @@ def notes_plural(n):
     return "заметок"
 
 
+_FRESH_WORD = re.compile(r"\b(?:нов\w+|свеж\w+|новинк\w*|новеньк\w*)\b|(?:только что|недавно) (?:добав\w*|появил\w*)")
+_FRESH_MEDIA = re.compile(r"фильм\w*|сериал\w*|кино|библиотек\w*|эмби")
+_FRESH_APPEARED = re.compile(r"\b(?:появил\w*|добав\w*)\b")
+_FRESH_NOT = re.compile(r"новост\w*|погод\w*|курс\w*|прокат\w*|кинотеатр\w*|афиш\w*|релиз\w*|выход\w*|выйд\w*|"
+                        r"покупк\w*|заметк\w*|напомин\w*|таймер\w*|будильник\w*")
+
+
+def fresh_request(t):
+    """«Что нового в библиотеке?», «какие новинки?», «что недавно добавили?» → свежие поступления Эмби.
+
+    Без медиа-контекста не перехватывает «что нового дома» и «что у тебя нового?».
+    """
+    if _FRESH_NOT.search(t):
+        return False
+    if _FRESH_MEDIA.search(t) and (_FRESH_WORD.search(t) or _FRESH_APPEARED.search(t)):
+        return True
+    if not _FRESH_WORD.search(t):
+        return False
+    if re.search(r"\bновинк\w*|\bновеньк\w*", t):
+        return True
+    return bool(_FRESH_APPEARED.search(t) and re.search(r"\b(?:что|какие)\b", t))
+
+
 @dataclass
 class Reply:
     text: str
@@ -1710,10 +1733,7 @@ class Assistant:
                 r"(?:подбер|предлож|посовет|глян|посмотр|что[-\s]нибудь|что[-\s]то\b|вариант|чем[-\s]посмотреть|что[-\s]включить"
                 r"|лучше\s+(?:давай\s+)?(?:что|посмотр|глян|подбер|предлож|посовет|комеди|боевик|фантаст|триллер|ужас|драм|мульт))", t):
             return await self.suggest(device, t, text, dialog)
-        if (re.search(r"\b(?:свеж\w*|новинк\w*|новеньк\w*|нов\w* поступлен\w*|нов\w+ (?:фильм\w*|сериал\w*)|"
-                      r"(?:только что|недавно) (?:добав\w*|появил\w*))", t)
-                and re.search(r"фильм\w*|сериал\w*|кино|библиотек\w*|эмби", t)
-                and not re.search(r"новост\w*|погод\w*|курс\w*|прокат\w*|кинотеатр\w*|афиш\w*|релиз\w*|выход\w*|выйд\w*|вышл\w*", t)):
+        if fresh_request(t):
             return await self.fresh(device, t, dialog)
         if re.search(r"\b(?:посоветуй|подбери|что посмотреть)\b", t) and re.search(r"фильм|сериал|посмотреть|комеди|боевик|триллер|ужас|фантаст|мульт", t):
             return await self.recommend(device, t, dialog)

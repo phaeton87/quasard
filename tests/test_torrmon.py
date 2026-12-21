@@ -15,6 +15,12 @@ class StationTests(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(parse(text), (intent, term))
 
+    def test_today_question_variants(self):
+        for text in ("Что нового вышло из моих сериалов?", "Что вышло из моих сериалов?",
+                     "Что нового сегодня вышло из моих сериалов?"):
+            with self.subTest(text=text):
+                self.assertEqual(parse(text), ("today", ""))
+
     def test_ordinary_commands_are_not_hijacked(self):
         for text in ("Включи телевизор", "Переключи озвучку на Рэд Хэд Саунд", "Смени озвучку на TVShows", "Запиши заметку поменяй озвучку на LostFilm", "Что сегодня вышло", "Скачай"):
             self.assertIsNone(parse(text))

@@ -152,6 +152,32 @@ class VoiceIntentTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("TorrMon", said)
         self.assertIn("таймеры", said)
 
+    async def test_fresh_emby_trigger_covers_natural_phrasings(self):
+        async def request(method, path, **kwargs):
+            return {"Items": [{"Id": "n1", "Name": "Камбэк. В лето", "Type": "Movie",
+                               "ProductionYear": 2026, "UserData": {"Played": False}}]}
+
+        self.f.emby._request = AsyncMock(side_effect=request)
+        for phrase in ("Что нового в библиотеке?", "Какие новинки?", "Что появилось нового?",
+                       "Что недавно добавили?", "Что нового в Эмби?"):
+            self.f.a.store.set_context("speaker")
+            with self.subTest(phrase=phrase):
+                said = await self.say(phrase)
+                self.assertIn("Камбэк. В лето", said)
+
+    def test_fresh_request_matcher(self):
+        from alice_server.assistant import fresh_request
+        for phrase in ("что нового в библиотеке", "что нового в эмби", "какие новинки",
+                       "что новенького", "что появилось нового", "что недавно добавили",
+                       "что нового вышло в эмби", "какие новые сериалы вышли"):
+            with self.subTest(phrase=phrase):
+                self.assertTrue(fresh_request(phrase), phrase)
+        for phrase in ("что нового дома", "что у тебя нового", "что нового в погоде",
+                       "что нового в новостях", "что нового в заметках", "что нового в покупках",
+                       "что ты сегодня сделала", "что сегодня вышло из моих сериалов"):
+            with self.subTest(phrase=phrase):
+                self.assertFalse(fresh_request(phrase), phrase)
+
     async def test_identical_music_title_requires_clarification_then_uses_prior_title(self):
         self.session.svc.music.has_exact_catalog_title.return_value = True
         self.assertIn("в Эмби или музыку в ЗГПД", await self.say("Включи Форсаж"))
