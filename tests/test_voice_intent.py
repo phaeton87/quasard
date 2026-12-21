@@ -178,6 +178,28 @@ class VoiceIntentTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(phrase=phrase):
                 self.assertFalse(fresh_request(phrase), phrase)
 
+    async def test_general_help_broad_phrasings(self):
+        for phrase in ("Что ты можешь?", "Что ты умеешь делать?", "Какие у тебя команды?",
+                       "Какие у тебя есть возможности?", "Твои возможности"):
+            self.f.a.store.set_context("speaker")
+            with self.subTest(phrase=phrase):
+                said = await self.say(phrase)
+                self.assertIn("TorrMon", said)
+                self.assertIn("погоду", said)
+
+    def test_help_request_matcher(self):
+        from alice_server.assistant import help_request
+        for phrase in ("что ты умеешь", "что ты умеешь делать", "что ты можешь", "какие у тебя команды",
+                       "какие у тебя есть команды", "какие команды", "какие команды ты знаешь",
+                       "какие у тебя возможности",
+                       "твои возможности", "что умеет колонка", "помощь", "справка"):
+            with self.subTest(phrase=phrase):
+                self.assertTrue(help_request(phrase), phrase)
+        for phrase in ("что ты умеешь в эмби", "что ты умеешь в torrmon", "что ты можешь приготовить",
+                       "что умеешь готовить", "какие фильмы есть", "что ты знаешь о погоде"):
+            with self.subTest(phrase=phrase):
+                self.assertFalse(help_request(phrase), phrase)
+
     async def test_identical_music_title_requires_clarification_then_uses_prior_title(self):
         self.session.svc.music.has_exact_catalog_title.return_value = True
         self.assertIn("в Эмби или музыку в ЗГПД", await self.say("Включи Форсаж"))
