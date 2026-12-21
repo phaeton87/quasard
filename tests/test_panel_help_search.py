@@ -31,6 +31,9 @@ QUERIES = [
     ("следующие треки", "очереди"),
     ("еще", "ещё"),
     ("гороскоп", "гороскоп"),
+    ("приватный режим", "приватный режим"),
+    ("повтори", "повтори"),
+    ("рассуждения", "рассуждений"),
 ]
 
 
@@ -152,6 +155,13 @@ class HelpSearchTests(unittest.TestCase):
                 self.assertEqual(page.locator(".help-list .help-q").count(), 0)
                 self.assertIn("Ничего не найдено", page.inner_text(".empty"))
                 page.close()
+
+    def test_short_word_stem_does_not_match_pogovorim(self):
+        page = self.open_help(390, 844)
+        results = self.search(page, "погода")
+        self.assertTrue(results)
+        self.assertFalse(any("поговорим" in r for r in results), results[:3])
+        page.close()
 
     def test_long_word_stem_does_not_match_unrelated_words(self):
         page = self.open_help(390, 844)
