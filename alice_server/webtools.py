@@ -420,7 +420,11 @@ async def _news(text: str, *, search=False) -> str | None:
         return None
     root = ET.fromstring(xml)
     items = root.findall("./channel/item")
-    topic = re.sub(r"\b(?:расскажи|покажи|какие|последние|свежие|новости|нового|что|сейчас|сегодня|про|о|об|в|мире|мир|мировые|есть)\b", " ", text.lower())
+    topic = re.sub(r"\b(?:расскажи|покажи|почитай|прочитай|зачитай|читай|включи|включай|вруби|дай|давай|дайте|"
+                   r"хочу|хотел|хотела|хочется|посмотреть|послушать|узнать|скажи|огласи|озвучь|еще|ещё|"
+                   r"какие|последние|свежие|новост\w*|нового|что|сейчас|сегодня|про|о|об|в|мире|мир|мира|мировые|"
+                   r"есть|там|тут|случилось|произошло|происходит|творится|делается|события|событие)\b",
+                   " ", text.lower())
     words = [w[:max(4, len(w)-2)] for w in topic.split() if len(w) > 2]
     if words:
         items = [i for i in items if any(w in ((i.findtext("title") or "") + " " + (i.findtext("description") or "")).lower() for w in words)]

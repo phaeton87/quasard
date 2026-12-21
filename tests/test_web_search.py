@@ -143,6 +143,24 @@ class FeedSearchTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("ракеты", repr(fetch.await_args))
             self.assertIsNone(await webtools._news_search("новости про хоккей"))
 
+    async def test_command_words_are_not_a_news_topic(self):
+        xml = ("<rss><channel><item><title>Старт ракеты</title></item>"
+               "<item><title>Обзор книг</title></item></channel></rss>")
+        with patch.object(webtools, "_cached_fetch", AsyncMock(return_value=xml)):
+            for text in ("Включи новости", "Дай новости", "Хочу новости", "Почитай новости",
+                         "Расскажи новости", "Какие новости?", "Что случилось?",
+                         "Что происходит в мире?", "Что там в новостях?", "Новости мира",
+                         "Включи последние новости", "Свежие события"):
+                with self.subTest(text=text):
+                    out = await webtools._news(text)
+                    self.assertIn("Старт ракеты", out)
+                    self.assertIn("Обзор книг", out)
+            out = await webtools._news("Новости про хоккей")
+            self.assertIn("не нашла", out)
+            out = await webtools._news("Новости про ракеты")
+            self.assertIn("Старт ракеты", out)
+            self.assertNotIn("Обзор книг", out)
+
 
 class HoroscopeTests(unittest.IsolatedAsyncioTestCase):
     def test_sign_extraction(self):
