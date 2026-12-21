@@ -37,12 +37,22 @@ class Period:
 
 TOMORROW = Period(1, 1, "завтра")
 WEEK = Period(0, 7, "ближайшие семь дней")
+# «Что в расписании?», «Что по планам?», «Что запланировано?» — без периода,
+# по умолчанию спрашиваем про сегодня. Уборки/лоток исключаются: там своя ветка.
+_NO_PERIOD = re.compile(
+    r"(?:(?:расскажи|скажи|покажи|назови) )?"
+    r"(?:что|какие|какое)(?: у меня| у тебя| у нас)?(?: (?:в|по) (?:расписании|расписанию|планам|планах|плану))"
+    r"|(?:(?:расскажи|скажи|покажи) )?что запланировано(?: у меня| у тебя)?"
+)
 
 
 def request(text: str, now: datetime, *, followup=False) -> Period | None:
     text = " ".join(re.sub(r"[,:;—–]", " ", text).split()).removeprefix("а ")
     matches = list(_PERIOD.finditer(text))
     if len(matches) != 1:
+        if (not matches and _NO_PERIOD.fullmatch(text.strip(" ?.!"))
+                and not re.search(r"\b(?:уборк\w*|лоток|лотка)\b", text)):
+            return Period(0, 1, "сегодня")
         return None
     match = matches[0]
     rest = " ".join((text[:match.start()] + text[match.end():]).split())
