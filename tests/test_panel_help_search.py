@@ -156,6 +156,15 @@ class HelpSearchTests(unittest.TestCase):
                 self.assertIn("Ничего не найдено", page.inner_text(".empty"))
                 page.close()
 
+    def test_title_matches_rank_before_answer_only_matches(self):
+        page = self.open_help(390, 844)
+        for query in ("таймер", "заметка", "погода"):
+            results = self.search(page, query)
+            self.assertTrue(results, query)
+            self.assertIn(query[:5], results[0].lower(), (query, results[:3]))
+            self.assertNotIn("приватный", results[0].lower())
+        page.close()
+
     def test_short_word_stem_does_not_match_pogovorim(self):
         page = self.open_help(390, 844)
         results = self.search(page, "погода")

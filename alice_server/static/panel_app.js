@@ -2,7 +2,7 @@
    (планы, память, история, настройки, диагностика, о приложении). */
 const { createApp, reactive, ref, computed, watch, onMounted, onUnmounted, nextTick } = Vue;
 
-const PANEL_VERSION = "4.0.6";
+const PANEL_VERSION = "4.0.7";
 const FLASH_LEVELS = { none: "Выключены", low: "Низкий", high: "Высокий", max: "Максимальный" };
 
 function freshDrafts() {
@@ -2982,9 +2982,16 @@ const helpView = {
     let copyTimer = null;
     const sections = computed(() => {
       if (!needle.value) return HELP_SECTIONS;
-      return HELP_SECTIONS
-        .map((s) => ({ title: s.title, items: s.items.filter((i) => helpMatches(i, needle.value)) }))
-        .filter((s) => s.items.length);
+      // Фраза-пример важнее простого упоминания в пояснении: сначала разделы и
+      // пункты, где запрос совпал с самой фразой (иначе «таймер» ведёт на пункт,
+      // где слово лишь упомянуто в ответе).
+      const inTitle = (i) => helpMatches({ q: i.q, a: "" }, needle.value);
+      const rows = HELP_SECTIONS.map((s) => {
+        const items = s.items.filter((i) => helpMatches(i, needle.value));
+        items.sort((a, b) => Number(inTitle(b)) - Number(inTitle(a)));
+        return { title: s.title, items, titled: items.some(inTitle) };
+      }).filter((s) => s.items.length);
+      return [...rows.filter((s) => s.titled), ...rows.filter((s) => !s.titled)];
     });
     const total = computed(() => sections.value.reduce((sum, section) => sum + section.items.length, 0));
     function openInChat(it) {
