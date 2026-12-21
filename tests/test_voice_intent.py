@@ -287,6 +287,21 @@ class VoiceIntentTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.f.a.store.jobs("speaker", ("condition",))), 5)
         self.assertEqual(self.model, [])
 
+    async def test_mid_sentence_politeness_keeps_single_commands(self):
+        self.assertIn("Таймер на пять минут запущен.", await self.say("поставь, пожалуйста, таймер на пять минут"))
+        self.assertIn("Заметка сохранена.", await self.say("Запиши, пожалуйста, заметку купить хлеб"))
+        self.assertIn("Добавила: молоко.", await self.say("Добавь, пожалуйста, молоко в покупки"))
+        self.assertIn("Будильник: Пора вставать.", await self.say("Поставь, пожалуйста, будильник на семь утра"))
+        self.assertIn("Напомню, когда пылесос вернётся на базу.",
+                      await self.say("Напомни, пожалуйста, после уборки забрать вещи"))
+        self.assertIn("Напоминание: позвонить маме",
+                      await self.say("Напомни, пожалуйста, через десять минут позвонить маме"))
+        self.assertEqual(len(self.f.a.store.jobs("speaker", ("timer",))), 1)
+        self.assertEqual(len(self.f.a.store.jobs("speaker", ("alarm",))), 1)
+        self.assertEqual(self.f.a.store.items("speaker", "note")[0]["title"], "купить хлеб")
+        self.assertEqual(self.f.a.store.items("speaker", "shopping")[0]["title"], "молоко")
+        self.assertEqual(self.model, [])
+
     async def test_cancelled_device_request_never_reuses_previous_destination(self):
         await self.say("Уберись")
         robot = self.session.svc.vacuum.execute

@@ -253,6 +253,9 @@ def _check(steps, question):
 def parse(text: str, tz: str) -> Chain | None:
     """None leaves a single utterance or an existing workflow entirely untouched."""
     raw = " ".join(text.lower().replace("ё", "е").split()).strip()
+    # «Поставь, пожалуйста, таймер…»: вежливое слово в середине не должно
+    # превращать одну просьбу в несколько действий из-за запятых вокруг него.
+    raw = " ".join(re.sub(r"\s*[,;]?\s*пожалуйста\b[,;]?\s*", " ", raw).split())
     if not _JOIN.search(raw.rstrip(".!?")):
         return None
     t = normal(raw)
