@@ -1,13 +1,15 @@
 # Станция Мини 1 (YNDX-0004) — статус проекта
 
-Обновлено: 2026-12-15. Устройство `192.168.200.57` (SSID `pppp`), quasar 1.324.4.11. Актуальное состояние — следующий раздел; дальнейший текст — хроника по раундам.
-## Текущее состояние (15.12.2026)
+Обновлено: 2026-12-21. Устройство `192.168.200.57` (SSID `pppp`), quasar 1.324.4.11. Актуальное состояние — следующий раздел; дальнейший текст — хроника по раундам.
+## Текущее состояние (21.12.2026)
 
-- Код прода `/opt/kolonka` совпадает с веткой `improve/hygiene-20261214` в форке phaeton87/quasard (PR #12 OPEN; прямой push в origin amirilivice/quasard закрыт 403, мердж — за владельцем апстрима). Свежий клон ветки проходит полный сьют 1343P/0F.
-- Панель: очередь ЗГПД и встроенные музыкальные интенты отвечают из чата тем же маршрутом `intents.route()`, что и голос, без модели и без управления плеером; без сессии `/assistant/ask` отвечает 401 (живой зонд `tools/live_panel_e2e.py`, только с `KOLONKA_LIVE_E2E=1`).
-- Автогард `tools/check_deploy_liveness.py` (systemd-таймер 30 мин) ловит 12 категорий отказа (STALE с panel-пробами внутри, DEAD, VALIDATION_INVENTORY_DRIFT, VALIDATION_CONTENT_DRIFT, DB_INTEGRITY, CERT_EXPIRY, UNPUSHED, BACKUP_STALE, DISK_PRESSURE, DRIFT, UNIT_DRIFT, APK_DRIFT) плюс строки проб `panel-serving=`/`panel-ask=` внутри STALE.
+- Код прода `/opt/kolonka` совпадает с веткой `improve/hygiene-20261214` в форке phaeton87/quasard, HEAD `109e8c9` (прямой push в origin amirilivice/quasard закрыт 403, мердж — за владельцем апстрима). Полный сьют: 1735P / 1799 subtests; `tools/check_deploy_liveness.py` rc=0, `tools/sync_validation.sh` — SYNC_OK.
+- Панель 4.0.3 (`PANEL_VERSION` в `alice_server/static/panel_app.js`; `?v=` подставляется из ассета на каждый рендер, рестарт bridge для static не нужен). В справке есть разделы TorrMon 3.3–3.5 и Emby (подбор, свежие поступления, недосмотренное), поиск нормализует «ё» → «е». `android/src/ru/kolonka/panel/HelpContent.java` — 11 разделов / 91 фраза, совпадает с веб-справкой (тест паритета).
+- Живые зонды панели `tools/probe_panel_browser.py` и `tools/live_panel_e2e.py` — ALL_PASS 22 (запуск только с `KOLONKA_LIVE_E2E=1`, временный аккаунт удаляется).
+- Автогард `tools/check_deploy_liveness.py` (systemd-таймер 30 мин) ловит 12 категорий отказа; время старта службы берётся с долями секунды из `ActiveEnterTimestampMonotonic`, поэтому быстрый merge+restart в одну секунду больше не даёт ложного STALE.
+- Android: опубликован APK 4.0 (code 51), подпись непрерывна; исходники справки в репозитории обновлены после сборки (91 фраза) — войдут в следующую сборку. Сборка — `tools/build_android_apk.sh`.
+- С 15.12 добавлены: команды TorrMon 3.3–3.5 (докачка серий и озвучек, история просмотра, очередь и подписки), голосовая справка «Что ты умеешь в TorrMon?», свежие поступления Эмби по дате добавления, склонения названий в Эмби, очистка поискового запроса «на торрентах … фильм», исправление уборки пылесосом по комнате.
 - Эксплуатация: приватные ключи 0600, журнал ограничен 1G, nightly ZFS-снапшоты свежие, бэкап БД проверен restore drill; зависимости обеих venv чисты по OSV (`tools/audit_deps_osv.py`).
-- Android: APK 3.46 (code 49) свеж по справке (106/106 фраз в dex), подпись непрерывна; сборка — `tools/build_android_apk.sh` из дерева home-integrated (подробности и lineage — в README).
 
 
 
