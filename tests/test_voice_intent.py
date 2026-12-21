@@ -287,6 +287,19 @@ class VoiceIntentTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.f.a.store.jobs("speaker", ("condition",))), 5)
         self.assertEqual(self.model, [])
 
+    async def test_particles_zhe_i_ka_do_not_break_commands(self):
+        for phrase in (
+            "Поставь же таймер на пять минут",
+            "Поставь же мне таймер на пять минут",
+            "Ну-ка поставь таймер на пять минут",
+        ):
+            with self.subTest(phrase=phrase):
+                self.assertIn("Таймер на пять минут запущен.", await self.say(phrase))
+        for phrase in ("Включи же телевизор", "Включи-ка телевизор"):
+            with self.subTest(phrase=phrase):
+                self.assertIn("Телевизор включён", await self.say(phrase))
+        self.assertEqual(self.model, [])
+
     async def test_polite_forms_and_particles_keep_single_commands(self):
         for phrase in (
             "А можно поставить таймер на пять минут?",

@@ -257,6 +257,7 @@ def parse(text: str, tz: str) -> Chain | None:
     # превращать одну просьбу в несколько действий из-за запятых вокруг него.
     raw = " ".join(re.sub(r"\s*[,;]?\s*(?:пожалуйста|будь добр[а]?|будь любезн[а]?)\b[,;]?\s*", " ", raw).split())
     raw = re.sub(r"\b([а-яё]{2,})-ка\b", r"\1", raw)
+    raw = re.sub(r"\bже\b\s*", "", raw).strip()
     if not _JOIN.search(raw.rstrip(".!?")):
         return None
     t = normal(raw)

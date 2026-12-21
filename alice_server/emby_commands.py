@@ -105,7 +105,9 @@ def spoken_numbers(text: str) -> str:
 def _text(text: str) -> str:
     text = re.sub(r"(?<=\d)[.,](?=\d)", " decimalpoint ", text)
     text = re.sub(r"(?<=\d):(?=\d)", " timecolon ", text)
+    text = re.sub(r"\b([а-яёА-ЯЁ]{2,})-ка\b", r"\1", text)
     text = normal(strip_wake_word(text)).replace(" decimalpoint ", ".").replace(" timecolon ", ":")
+    text = re.sub(r"\bже\b\s*", "", text).strip()
     text = re.sub(r"\b(\d+)\s+(?:го|й|ю|ый|ой|ая|ого)\b", r"\1", text)
     text = re.sub(r"^(?:(?:пожалуйста|можешь) )+| пожалуйста$", "", text)
     verb, _, rest = text.partition(" ")

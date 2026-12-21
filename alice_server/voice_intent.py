@@ -37,7 +37,7 @@ _SPOKEN_LEAD = re.compile(
 _ASK_ABOUT = re.compile(
     r"\b(?:если|или|ли|без|почему|зачем|когда|где|как|вообще|в принципе|по расписанию|это команда)\b"
     r"|(?:[,;]\s*|\b(?:и|затем|потом)\s+)(?:" + "|".join(_IMPERATIVES) + r")\b", re.I)
-_POLITE = re.compile(r"^(?:(?:ну|а|а теперь|теперь|пожалуйста|слушай[ ,:]+а|давай(?:-ка| же)?|будь добр(?:а)?|будь любезна|"
+_POLITE = re.compile(r"^(?:(?:ну(?:-ка)?|а|а теперь|теперь|пожалуйста|слушай[ ,:]+а|давай(?:-ка| же)?|будь добр(?:а)?|будь любезна|"
                      r"можешь|можно(?: попросить тебя)?|(?:не )?мог(?:ла)? бы ты)\b[ ,:]+)+", re.I)
 _WANT = re.compile(r"^(?:(?:я )?хочу|мне (?:нужно|нужен|нужна|нужны)|нужно|надо|пора|я бы хотел(?:а)?)\b[ ,:]+", re.I)
 _NEGATIVE = re.compile(r"^(?:(?:лучше|пока|пожалуйста) )?не (?:надо |нужно |стоит |хочу )?"
@@ -151,6 +151,7 @@ def _conversational(text: str) -> str:
     # «Покажи, пожалуйста, список покупок»: вежливое слово в середине не часть запроса.
     t = " ".join(re.sub(r"\s*[,;]?\s*(?:пожалуйста|будь добр[а]?|будь любезн[а]?)\b[,;]?\s*", " ", t).split())
     t = re.sub(r"\b([а-яё]{2,})-ка\b", r"\1", t, flags=re.I)
+    t = re.sub(r"\bже\b\s*", "", t).strip()
     phrase = normal(t)
     if _SHOPPING_READ.fullmatch(phrase):
         return "список покупок"
@@ -265,6 +266,9 @@ def request_body(text: str) -> str:
 
 def _interpret(text: str) -> VoiceIntent:
     raw = text.strip()
+    # Частицы «же» и «-ка» не часть команды: без них работает и снятие «мне» в rest.
+    raw = re.sub(r"\b([а-яёА-ЯЁ]{2,})-ка\b", r"\1", raw)
+    raw = re.sub(r"\bже\b\s*", "", raw).strip()
     if not raw or _SELF.search(raw):
         return VoiceIntent(raw)
     # Only skip leading questions. Preserve commands, quoted text and explicit negation.
