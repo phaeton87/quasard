@@ -30,6 +30,7 @@ QUERIES = [
     ("девятая из одиннадцатого сезона", "одиннадцат"),
     ("следующие треки", "очереди"),
     ("еще", "ещё"),
+    ("гороскоп", "гороскоп"),
 ]
 
 
@@ -151,6 +152,14 @@ class HelpSearchTests(unittest.TestCase):
                 self.assertEqual(page.locator(".help-list .help-q").count(), 0)
                 self.assertIn("Ничего не найдено", page.inner_text(".empty"))
                 page.close()
+
+    def test_long_word_stem_does_not_match_unrelated_words(self):
+        page = self.open_help(390, 844)
+        results = self.search(page, "гороскоп")
+        self.assertTrue(results)
+        self.assertIn("гороскоп", results[0])
+        self.assertNotIn("погода", results[0])
+        page.close()
 
     def test_copy_button_copies_phrase_without_side_effects(self):
         """Копирование примера кладёт фразу в буфер и ничего не запускает."""

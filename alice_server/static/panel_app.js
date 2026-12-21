@@ -2,7 +2,7 @@
    (планы, память, история, настройки, диагностика, о приложении). */
 const { createApp, reactive, ref, computed, watch, onMounted, onUnmounted, nextTick } = Vue;
 
-const PANEL_VERSION = "4.0.4";
+const PANEL_VERSION = "4.0.5";
 const FLASH_LEVELS = { none: "Выключены", low: "Низкий", high: "Высокий", max: "Максимальный" };
 
 function freshDrafts() {
@@ -2960,7 +2960,9 @@ function helpMatches(item, needle) {
   if (!tokens.length) return false;
   const words = hay.split(/\s+/);
   return tokens.every((t) => {
-    const stem = t.slice(0, 4);
+    // Для длинных слов общий префикс длиннее 4 букв: «гороскоп» не должен
+    // находиться через «город», а «одиннадцатого» по-прежнему находится целиком.
+    const stem = t.slice(0, Math.min(t.length, Math.max(4, t.length - 2)));
     return words.some((w) => w.includes(t) || w.startsWith(stem));
   });
 }
