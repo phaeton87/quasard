@@ -287,6 +287,25 @@ class VoiceIntentTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.f.a.store.jobs("speaker", ("condition",))), 5)
         self.assertEqual(self.model, [])
 
+    async def test_polite_forms_and_particles_keep_single_commands(self):
+        for phrase in (
+            "А можно поставить таймер на пять минут?",
+            "Слушай, а поставь таймер на пять минут",
+            "А поставь таймер на пять минут",
+            "Поставь-ка таймер на пять минут",
+            "Поставь таймер на пять минут, будь добра",
+        ):
+            with self.subTest(phrase=phrase):
+                self.assertIn("Таймер на пять минут запущен.", await self.say(phrase))
+        self.assertIn("Список покупок пуст.", await self.say("Покажи, пожалуйста, список покупок"))
+        for phrase in ("Напомни, будь добра, через десять минут позвонить маме",
+                       "Напомни, будь любезна, через десять минут позвонить маме"):
+            with self.subTest(phrase=phrase):
+                said = await self.say(phrase)
+                self.assertIn("Напоминание: позвонить маме", said)
+                self.assertNotIn("будь", said)
+        self.assertEqual(self.model, [])
+
     async def test_mid_sentence_politeness_keeps_single_commands(self):
         self.assertIn("Таймер на пять минут запущен.", await self.say("поставь, пожалуйста, таймер на пять минут"))
         self.assertIn("Заметка сохранена.", await self.say("Запиши, пожалуйста, заметку купить хлеб"))

@@ -255,7 +255,8 @@ def parse(text: str, tz: str) -> Chain | None:
     raw = " ".join(text.lower().replace("ё", "е").split()).strip()
     # «Поставь, пожалуйста, таймер…»: вежливое слово в середине не должно
     # превращать одну просьбу в несколько действий из-за запятых вокруг него.
-    raw = " ".join(re.sub(r"\s*[,;]?\s*пожалуйста\b[,;]?\s*", " ", raw).split())
+    raw = " ".join(re.sub(r"\s*[,;]?\s*(?:пожалуйста|будь добр[а]?|будь любезн[а]?)\b[,;]?\s*", " ", raw).split())
+    raw = re.sub(r"\b([а-яё]{2,})-ка\b", r"\1", raw)
     if not _JOIN.search(raw.rstrip(".!?")):
         return None
     t = normal(raw)
