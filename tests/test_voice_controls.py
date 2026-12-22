@@ -342,6 +342,25 @@ class ClockTests(unittest.TestCase):
             clock.now.side_effect = lambda tz: march.astimezone(tz)
             self.assertIsNone(intents.match("Какой праздник 31 декабря?"))
 
+    def test_yesterday_holiday_questions(self):
+        def on(moment, phrase):
+            with patch("alice_server.intents.datetime") as clock:
+                clock.now.side_effect = lambda tz: moment.astimezone(tz)
+                result = intents.match(phrase)
+            self.assertIsNotNone(result, phrase)
+            return result.text
+
+        self.assertEqual(on(datetime(2027, 3, 9, 12, 0, tzinfo=timezone.utc), "Какой праздник был вчера?"),
+                         "Вчера восьмого марта — Международный женский день.")
+        self.assertEqual(on(datetime(2027, 1, 2, 12, 0, tzinfo=timezone.utc), "Какой праздник был вчера?"),
+                         "Вчера первого января — Новый год.")
+        self.assertEqual(on(datetime(2026, 12, 22, 12, 0, tzinfo=timezone.utc), "Какой праздник был вчера?"),
+                         "Вчера праздника не было.")
+        self.assertEqual(on(datetime(2026, 12, 22, 12, 0, tzinfo=timezone.utc), "Вчера был праздник?"),
+                         "Вчера праздника не было.")
+        self.assertEqual(on(datetime(2027, 2, 24, 12, 0, tzinfo=timezone.utc), "Вчера был праздник?"),
+                         "Вчера двадцать третьего февраля — День защитника Отечества.")
+
 
     def test_extra_countdown_phrasings_and_month_week_ends(self):
         moment = datetime(2026, 12, 22, 12, 0, tzinfo=timezone.utc)
