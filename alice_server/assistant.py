@@ -1703,11 +1703,11 @@ class Assistant:
                 parts.append(plan_text)
             return Reply("Активных заданий нет." if not parts else " ".join(parts))
         if "таймер" in t and (re.match(
-                r"(?:отмени|удали|выключи|останови|приостанови|продолжи|возобнови|добавь|продли|"
+                r"(?:отмени|удали|выключи|отключи(?:ть)?|останови|приостанови|продолжи|возобнови|добавь|продли|"
                 r"сократи|увеличь|уменьши|убавь|прибавь|убери|пауза)\b", t)
                 or ("на паузу" in t and re.match(r"(?:поставь|таймер)\b", t))):
             return Reply("Таймеры не меняла. Назови действие, таймер и, если нужно, время.")
-        if timer_words and re.match(r"(?:отмени|удали|выключи) все", t):
+        if timer_words and re.match(r"(?:отмени|удали|выключи|отключи(?:ть)?) все", t):
             kinds = ("alarm",) if "будильник" in t else ("reminder", "condition") if "напоминани" in t else None
             jobs = self.store.jobs(device, kinds)
             for j in jobs:
@@ -1722,7 +1722,7 @@ class Assistant:
                     self.store.update_plan(p["id"], device, status="cancelled")
                     plans_cancelled += 1
             return Reply(f"Отменено заданий: {len(jobs) + plans_cancelled}.")
-        management = timer_words and "таймер" not in t and (re.match(r"(?:сколько|что осталось|осталось|продли|добавь|увеличь|сократи|пауза|приостанови|поставь на паузу|продолжи|возобнови|отмени|удали|выключи|останови)", t) or "на паузу" in t)
+        management = timer_words and "таймер" not in t and (re.match(r"(?:сколько|что осталось|осталось|продли|добавь|увеличь|сократи|пауза|приостанови|поставь на паузу|продолжи|возобнови|отмени|удали|выключи|отключи(?:ть)?|останови)", t) or "на паузу" in t)
         if management:
             kinds = ("alarm",) if "будильник" in t else ("reminder", "condition") if "напоминани" in t else None
             job, clarification = self.select_job(device, t, kinds, dialog=dialog)
@@ -1733,7 +1733,7 @@ class Assistant:
                 return Reply(response)
 
             remaining = job["remaining"] if job["status"] == "paused" else max(0, job["due"] - time.time())
-            if re.match(r"(?:отмени|удали|выключи|останови)", t):
+            if re.match(r"(?:отмени|удали|выключи|отключи(?:ть)?|останови)", t):
                 self.store.update_job(job["id"], device, status="cancelled")
                 return Reply(f"Отменила: {job['label']}.")
             if re.search(r"пауза|паузу|приостанови", t):
@@ -2290,7 +2290,8 @@ class Assistant:
                                        dialog=dialog, ts=time.time())
                 return Reply("Заметку сохранила. Во сколько напомнить?", True)
             return Reply("Заметка сохранена.")
-        if t in ("мои заметки", "прочитай заметки", "что я записывал", "мои идеи", "какие у меня заметки"):
+        if t in ("что я записывал", "мои идеи") or re.fullmatch(
+                r"(?:мои|прочитай|покажи|какие|что)(?: у меня| мои| в)?(?: есть)?(?: заметки| заметок| заметках)(?: у меня| есть){0,2}", t):
             rows = self.store.items(device, "note")[-10:]
             return Reply("Заметок пока нет." if not rows else "; ".join(f"{i+1}: {r['title']}" for i, r in enumerate(rows)))
         # Естественные реплики: отрицание перед просьбой («не добавляй ничего,
