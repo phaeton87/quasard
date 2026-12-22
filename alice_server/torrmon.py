@@ -116,6 +116,12 @@ def _particles(text):
 def parse(text):
     text = " ".join(text.casefold().replace("ё", "е").strip(" !?.").split())
     text = _particles(text)
+    named = False
+    if m := re.match(r"^(?:torrmon|торр?мон\w*)\s*[,:!\-]?\s*", text):
+        text = text[m.end():].strip()
+        named = True
+    if named and re.fullmatch(r"что (?:нового|новенького)(?: (?:есть|появилось|вышло))?", text):
+        return "since-view", ""
     if intent := _cinema(text):
         return intent
     if re.fullmatch(r"(?:включи|поставь) следующую серию,? и выключи (?:телевизор|тв) после (?:нее|серии|просмотра)", text):

@@ -39,6 +39,18 @@ class StationTests(unittest.TestCase):
         for text in ("Включи телевизор", "Переключи озвучку на Рэд Хэд Саунд", "Смени озвучку на TVShows", "Запиши заметку поменяй озвучку на LostFilm", "Что сегодня вышло", "Скачай"):
             self.assertIsNone(parse(text))
 
+    def test_named_torrmon_prefix_and_what_new(self):
+        for text, intent, term in [
+            ("TorrMon, что нового?", "since-view", ""),
+            ("ТоррМон, что нового?", "since-view", ""),
+            ("torrmon, скачай три серии вперед", "refill-three", ""),
+            ("TorrMon, какие сериалы я жду?", "waiting", ""),
+        ]:
+            with self.subTest(text=text):
+                self.assertEqual(parse(text), (intent, term))
+        self.assertIsNone(parse("Что нового?"))
+
+
 class DialogueTests(unittest.IsolatedAsyncioTestCase):
     async def test_dialogue(self):
         from unittest.mock import patch, AsyncMock
