@@ -54,6 +54,12 @@ def _calculate(text):
     for form, number in (("двухсот", "двести"), ("трехсот", "триста"), ("четырехсот", "четыреста"), ("пятисот", "пятьсот"), ("ста", "сто"), ("десяти", "десять"), ("двадцати", "двадцать"), ("пяти", "пять")):
         text = re.sub(r"\b" + form + r"\b", number, text)
     t = spoken_numbers(text).replace(",", ".")
+    root = re.fullmatch(r"(?:сколько будет |чему равен |посчитай |вычисли )?(?:квадратный )?корень из (минус )?(\d+(?:\.\d+)?)", t)
+    if root:
+        value = float(root[2]) * (-1 if root[1] else 1)
+        if value < 0:
+            return "Корень из отрицательного числа не извлекается."
+        return show(math.sqrt(value)) + "."
     percent = re.fullmatch(r"(?:сколько (?:будет|составляет) |посчитай |вычисли )?(\d+(?:\.\d+)?) процент\w* от (\d+(?:\.\d+)?)", t)
     if percent:
         return show(float(percent[1]) * float(percent[2]) / 100) + "."
@@ -73,6 +79,7 @@ def _calculate(text):
         # Не перехватываем «включи ...» и вопросы географии.
     explicit = re.match(r"(?:посчитай|вычисли|сколько будет|чему равно)\s+", t)
     expression = t[explicit.end():] if explicit else t
+    expression = expression.replace("в квадрате", "**2").replace("в кубе", "**3")
     for words, symbol in (("умножить на|умножь на|умножить|помножить на", "*"), ("разделить на|поделить на|раздели на|делить на", "/"), ("в степени", "**"), ("плюс", "+"), ("минус", "-")):
         expression = re.sub(r"\b(?:" + words + r")\b", symbol, expression)
     if not re.fullmatch(r"[\d.\s()+*/%\-]+", expression) or not re.search(r"[+*/%\-]", expression):
