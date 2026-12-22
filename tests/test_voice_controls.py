@@ -342,6 +342,41 @@ class ClockTests(unittest.TestCase):
             clock.now.side_effect = lambda tz: march.astimezone(tz)
             self.assertIsNone(intents.match("Какой праздник 31 декабря?"))
 
+
+    def test_extra_countdown_phrasings_and_month_week_ends(self):
+        moment = datetime(2026, 12, 22, 12, 0, tzinfo=timezone.utc)
+        expected = {
+            "Через сколько дней Новый год?": "До Нового года осталось десять дней.",
+            "Через сколько дней 8 марта?": "До восьмого марта осталось семьдесят шесть дней.",
+            "Через сколько дней лето?": "До лета осталось сто шестьдесят один день.",
+            "Через сколько дней до конца года?": "До конца года осталось девять дней.",
+            "Сколько дней прошло с Нового года?": "С начала года прошло триста пятьдесят пять дней.",
+            "Сколько дней прошло с начала года?": "С начала года прошло триста пятьдесят пять дней.",
+            "Сколько дней до конца месяца?": "До конца месяца осталось девять дней.",
+            "Сколько дней осталось до конца недели?": "До конца недели осталось пять дней.",
+        }
+        with patch("alice_server.intents.datetime") as clock:
+            clock.now.side_effect = lambda tz: moment.astimezone(tz)
+            for phrase, answer in expected.items():
+                with self.subTest(phrase=phrase):
+                    result = intents.match(phrase)
+                    self.assertIsNotNone(result)
+                    self.assertEqual(result.text, answer)
+        sunday = datetime(2026, 12, 27, 12, 0, tzinfo=timezone.utc)
+        with patch("alice_server.intents.datetime") as clock:
+            clock.now.side_effect = lambda tz: sunday.astimezone(tz)
+            self.assertEqual(intents.match("Сколько дней осталось до конца недели?").text,
+                             "Сегодня воскресенье — последний день недели.")
+            self.assertEqual(intents.match("Сколько дней до конца месяца?").text,
+                             "До конца месяца осталось четыре дня.")
+        last_day = datetime(2026, 12, 31, 12, 0, tzinfo=timezone.utc)
+        with patch("alice_server.intents.datetime") as clock:
+            clock.now.side_effect = lambda tz: last_day.astimezone(tz)
+            self.assertEqual(intents.match("Сколько дней до конца месяца?").text,
+                             "Сегодня последний день месяца.")
+            self.assertEqual(intents.match("Сколько дней прошло с Нового года?").text,
+                             "С начала года прошло триста шестьдесят четыре дня.")
+
     def test_city_time_questions_use_city_timezone(self):
         moment = datetime(2026, 12, 7, 15, 12, tzinfo=timezone.utc)
         expected = {

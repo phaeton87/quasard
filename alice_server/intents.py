@@ -192,6 +192,11 @@ def match(text: str, timezone: str = "Europe/Moscow") -> IntentResult | None:
 
     clock_query = re.sub(r"^(?:(?:пожалуйста|скажи|подскажи) )+| пожалуйста$", "", t)
     date_query = " ".join(re.sub(r"\b(?:сегодня|сейчас)\b", " ", clock_query).split())
+    via_days = re.fullmatch(r"(?:а |ну )?через сколько (?:дней|дня|день|суток) (?:до )?(.+)", clock_query)
+    if via_days:
+        tail = {"новый год": "нового года", "лето": "лета", "весну": "весны",
+                "осень": "осени", "зиму": "зимы"}.get(via_days[1].strip(), via_days[1].strip())
+        clock_query = "сколько дней осталось до " + tail
     if re.fullmatch(r"(?:(?:какая|какое|какой) (?:дата|число)|какой день(?: недели)?|дат[ау]|сегодняшн(?:яя|юю) дат[ау]|число)", date_query):
         now = datetime.now(ZoneInfo(timezone))
         weekdays = ("понедельник", "вторник", "среда", "четверг", "пятница", "суббота", "воскресенье")
@@ -330,6 +335,23 @@ def match(text: str, timezone: str = "Europe/Moscow") -> IntentResult | None:
         md = _HOLIDAY_BY_NAME.get(hol_when[1].strip())
         if md and md != (1, 1):
             return IntentResult(f"{_HOLIDAY_NAMES[md]} — {_day_gen(md[1])} {_MONTHS_GEN[md[0] - 1]}.")
+    if re.fullmatch(r"(?:а |ну )?сколько (?:дней |дня |день |суток )?(?:осталось |еще )?до конца месяца", clock_query):
+        now = datetime.now(ZoneInfo(timezone))
+        last = date(now.year, now.month, _days_in_month(now.year, now.month))
+        days = (last - now.date()).days
+        if not days:
+            return IntentResult("Сегодня последний день месяца.")
+        return IntentResult(f"До конца месяца осталось {_count_words(days)} {_plural(days, 'день', 'дня', 'дней')}.")
+    if re.fullmatch(r"(?:а |ну )?сколько (?:дней |дня |день |суток )?(?:осталось |еще )?до конца недели", clock_query):
+        now = datetime.now(ZoneInfo(timezone))
+        days = 6 - now.weekday()
+        if not days:
+            return IntentResult("Сегодня воскресенье — последний день недели.")
+        return IntentResult(f"До конца недели осталось {_count_words(days)} {_plural(days, 'день', 'дня', 'дней')}.")
+    if re.fullmatch(r"(?:а |ну )?сколько (?:дней |дня |день |суток )?(?:прошло|прошл[оа]) (?:с|со) (?:нового года|начала года)", clock_query):
+        now = datetime.now(ZoneInfo(timezone))
+        days = (now.date() - date(now.year, 1, 1)).days
+        return IntentResult(f"С начала года прошло {_count_words(days)} {_plural(days, 'день', 'дня', 'дней')}.")
     city_time = re.fullmatch(
         r"(?:а |ну )?(?:который (?:сейчас )?час|сколько (?:сейчас )?(?:времени|время)|какое (?:сейчас )?время) (?:в|во) (.+)",
         clock_query)
