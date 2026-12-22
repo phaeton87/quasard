@@ -418,8 +418,29 @@ def match(text: str, timezone: str = "Europe/Moscow") -> IntentResult | None:
         if not days:
             return IntentResult("Сегодня воскресенье — последний день недели.")
         return IntentResult(f"До конца недели осталось {_count_words(days)} {_plural(days, 'день', 'дня', 'дней')}.")
-    if re.fullmatch(r"(?:а |ну )?сколько (?:дней |дня |день |суток )?(?:прошло|прошл[оа]) (?:с|со) (?:нового года|начала года)", clock_query):
+    since_q = re.fullmatch(
+        r"(?:а |ну )?сколько (?:дней |дня |день |суток )?(?:прошло|прошл[оа]) (?:с|со) "
+        r"(?:нового года|начала года|(\d{1,2}) (января|февраля|марта|апреля|мая|июня|июля|августа|сентября|октября|ноября|декабря)"
+        r"(?: (\d{4})(?: года)?)?)", clock_query)
+    if since_q:
         now = datetime.now(ZoneInfo(timezone))
+        if since_q[1]:
+            month = _MONTHS_GEN.index(since_q[2]) + 1
+            day = int(since_q[1])
+            year = int(since_q[3]) if since_q[3] else now.year
+            try:
+                start = date(year, month, day)
+                if not since_q[3] and start > now.date():
+                    start = date(year - 1, month, day)
+            except ValueError:
+                return None
+            if start > now.date():
+                return None
+            days = (now.date() - start).days
+            if start == date(now.year, 1, 1):
+                return IntentResult(f"С начала года прошло {_count_words(days)} {_plural(days, 'день', 'дня', 'дней')}.")
+            return IntentResult(f"С {_day_gen(day)} {_MONTHS_GEN[month - 1]} прошло {_count_words(days)} "
+                                f"{_plural(days, 'день', 'дня', 'дней')}.")
         days = (now.date() - date(now.year, 1, 1)).days
         return IntentResult(f"С начала года прошло {_count_words(days)} {_plural(days, 'день', 'дня', 'дней')}.")
     span_q = re.fullmatch(

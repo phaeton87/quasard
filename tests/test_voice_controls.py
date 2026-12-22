@@ -411,6 +411,27 @@ class ClockTests(unittest.TestCase):
                     self.assertIsNotNone(result)
                     self.assertEqual(result.text, answer)
 
+
+    def test_days_since_specific_date(self):
+        moment = datetime(2026, 12, 22, 12, 0, tzinfo=timezone.utc)
+        expected = {
+            "Сколько дней прошло с 1 января?": "С начала года прошло триста пятьдесят пять дней.",
+            "Сколько дней прошло с 8 марта?": "С восьмого марта прошло двести восемьдесят девять дней.",
+            "Сколько дней прошло с 8 марта 2026 года?": "С восьмого марта прошло двести восемьдесят девять дней.",
+            "Сколько дней прошло с 8 марта 2025 года?": "С восьмого марта прошло шестьсот пятьдесят четыре дня.",
+            "Сколько дней прошло с 1 сентября?": "С первого сентября прошло сто двенадцать дней.",
+            "Сколько дней прошло с 31 декабря?": "С тридцать первого декабря прошло триста пятьдесят шесть дней.",
+            "Сколько дней прошло с 22 декабря?": "С двадцать второго декабря прошло ноль дней.",
+        }
+        with patch("alice_server.intents.datetime") as clock:
+            clock.now.side_effect = lambda tz: moment.astimezone(tz)
+            for phrase, answer in expected.items():
+                with self.subTest(phrase=phrase):
+                    result = intents.match(phrase)
+                    self.assertIsNotNone(result)
+                    self.assertEqual(result.text, answer)
+            self.assertIsNone(intents.match("Сколько дней прошло с 30 февраля?"))
+
     def test_hour_and_minute_countdowns(self):
         def ask(moment, phrase):
             with patch("alice_server.intents.datetime") as clock:
