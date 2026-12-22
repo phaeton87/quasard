@@ -209,6 +209,37 @@ class Timing(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(before, self.fx.jobs())
         self.assertFalse(self.fx.fx.model)
 
+    async def test_reschedule_alarm_to_new_time(self):
+        from alice_server.assistant_time import when
+        alarms = [j for j in self.store.jobs("speaker", ("alarm",)) if j["status"] == "active"]
+        first, second = alarms[0], alarms[1]
+        target, _, _ = when("будильник на 8", now=self.now, tz="Europe/Moscow")
+        reply = await self.say("Перенеси будильник на 8")
+        self.assertIn("несколько будильников", reply)
+        self.assertEqual(self.job(first["id"])["due"], first["due"])
+        self.assertEqual(self.job(second["id"])["due"], second["due"])
+        reply = await self.say("Перенеси ближайший будильник на 8")
+        self.assertIn("Перенесла будильник", reply)
+        self.assertEqual(self.job(first["id"])["due"], target)
+        self.assertEqual(self.job(second["id"])["due"], second["due"])
+        reply = await self.say("Перенеси все будильники на 8")
+        self.assertIn("Перенесла будильники", reply)
+        self.assertEqual(self.job(first["id"])["due"], target)
+        self.assertEqual(self.job(second["id"])["due"], target)
+        self.protected = self.fx.jobs()[2:]
+
+    async def test_reschedule_single_alarm_and_ask_time(self):
+        from alice_server.assistant_time import when
+        alarms = [j for j in self.store.jobs("speaker", ("alarm",)) if j["status"] == "active"]
+        self.store.update_job(alarms[1]["id"], "speaker", status="cancelled")
+        target, _, _ = when("будильник на 8", now=self.now, tz="Europe/Moscow")
+        reply = await self.say("Перенеси будильник на 8")
+        self.assertIn("Перенесла будильник", reply)
+        self.assertEqual(self.job(alarms[0]["id"])["due"], target)
+        reply = await self.say("Перенеси будильник")
+        self.assertIn("На какое время", reply)
+        self.protected = self.fx.jobs()[2:]
+
     async def test_local_midnight_changes_the_spoken_day(self):
         from zoneinfo import ZoneInfo
         zone = ZoneInfo("Europe/Moscow")

@@ -1758,6 +1758,32 @@ class Assistant:
                 return selected("Теперь осталось " + say_duration(seconds) + ".")
             return selected(f"{job['label']}: осталось {say_duration(remaining)}.")
 
+        if (re.match(r"(?:перенеси|переноси|сдвинь|переставь|поменяй время|измени время)\b", t)
+                and "будильник" in t):
+            due, _, _ = when(t, tz=self.tz)
+            if not due:
+                return Reply("На какое время перенести будильник? Например: на восемь утра.", True)
+            alarms = [j for j in self.store.jobs(device, ("alarm",)) if j["status"] == "active" and j["due"] > time.time()]
+            if not alarms:
+                return Reply("Активных будильников нет.")
+            move_all = bool(re.search(r"\bвсе\b", t))
+            nearest = bool(re.search(r"\bближайш", t))
+            if len(alarms) > 1 and not move_all and not nearest:
+                return Reply("У меня несколько будильников. Скажи «перенеси все будильники на восемь утра» "
+                             "или «перенеси ближайший будильник на восемь».", True)
+            targets = alarms if move_all else alarms[:1]
+            for job in targets:
+                self.store.update_job(job["id"], device, due=due)
+            zone = ZoneInfo(self.tz)
+            local = datetime.fromtimestamp(due, zone)
+            days = (local.date() - datetime.fromtimestamp(time.time(), zone).date()).days
+            spoken = say_due(due, self.tz)
+            if days in (0, 1):
+                spoken = ("сегодня " if days == 0 else "завтра ") + spoken.partition(", ")[2]
+            if len(targets) == 1:
+                return Reply(f"Перенесла будильник: прозвенит {spoken}.")
+            return Reply(f"Перенесла будильники: прозвенят {spoken}.")
+
         if re.match(r"(?:поставь|запусти|включи|установи|заведи|создай|таймер|будильник|напомни|разбуди)\b", t) and (timer_words or t.startswith(("напомни", "разбуди"))):
             kind = "reminder" if t.startswith("напомни") or "напоминание" in t else "alarm" if "будильник" in t or t.startswith("разбуди") else "timer"
             if kind == "alarm" and re.search(r"\b(?:или|либо|нет|ой|точнее|вернее)\b", t):
