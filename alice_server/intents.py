@@ -296,6 +296,14 @@ def match(text: str, timezone: str = "Europe/Moscow") -> IntentResult | None:
             titled = _day_words(when.day)
             return IntentResult(f"{titled[0].upper()}{titled[1:]} {_MONTHS_GEN[when.month - 1]} {_year_words(when.year)} года — "
                                 f"{_WEEKDAYS_FULL[when.weekday()]}.")
+    wd_rel = re.fullmatch(r"(?:а |ну )?(?:какой|какой именно) (завтра|послезавтра|вчера|позавчера) день недели"
+                          r"(?: (?:будет|был[оа]?))?", clock_query)
+    if wd_rel:
+        now = datetime.now(ZoneInfo(timezone))
+        delta = {"завтра": 1, "послезавтра": 2, "вчера": -1, "позавчера": -2}[wd_rel[1]]
+        day = (now + timedelta(days=delta)).date()
+        lead = {"завтра": "Завтра", "послезавтра": "Послезавтра", "вчера": "Вчера", "позавчера": "Позавчера"}[wd_rel[1]]
+        return IntentResult(f"{lead} {_WEEKDAYS_FULL[day.weekday()]}.")
     dim_this = re.fullmatch(r"(?:а |ну )?сколько (?:дней|дня|суток) (?:в|во) (этом|следующем|прошлом) месяце", clock_query)
     if dim_this:
         now = datetime.now(ZoneInfo(timezone))
@@ -314,6 +322,40 @@ def match(text: str, timezone: str = "Europe/Moscow") -> IntentResult | None:
     if re.fullmatch(r"(?:а |ну )?(?:какой|какой сейчас|сейчас какой) (?:сейчас )?месяц(?: (?:идет|сейчас|на дворе))?", clock_query):
         now = datetime.now(ZoneInfo(timezone))
         return IntentResult(f"Сейчас {_MONTHS_NOM[now.month - 1]}.")
+    season_now = re.fullmatch(r"(?:а |ну )?(?:какое|какой) (?:сейчас )?(?:время года|сезон)(?: сейчас)?", clock_query)
+    if season_now:
+        now = datetime.now(ZoneInfo(timezone))
+        season = ("зима" if now.month in (12, 1, 2) else "весна" if now.month in (3, 4, 5)
+                  else "лето" if now.month in (6, 7, 8) else "осень")
+        return IntentResult(f"Сейчас {season}.")
+    year_days = re.fullmatch(r"(?:а |ну )?сколько (?:дней|дня|суток) (?:в|во) (?:(\d{4}) |(этом|следующем|прошлом) )?году", clock_query)
+    if year_days:
+        from calendar import isleap
+        now = datetime.now(ZoneInfo(timezone))
+        year = int(year_days[1]) if year_days[1] else now.year + {"этом": 0, "следующем": 1, "прошлом": -1}.get(year_days[2], 0)
+        days = 366 if isleap(year) else 365
+        return IntentResult(f"В {year} году — {_count_words(days)} {_plural(days, 'день', 'дня', 'дней')}.")
+    week_days = re.fullmatch(r"(?:а |ну )?сколько (?:недель|недели|неделя) (?:в|во) (?:(\d{4}) |(этом|следующем|прошлом) )?году", clock_query)
+    if week_days:
+        now = datetime.now(ZoneInfo(timezone))
+        year = int(week_days[1]) if week_days[1] else now.year + {"этом": 0, "следующем": 1, "прошлом": -1}.get(week_days[2], 0)
+        weeks = date(year, 12, 28).isocalendar()[1]
+        spoken = _count_words(weeks)
+        if spoken.endswith("два"):
+            spoken = spoken[:-3] + "две"
+        return IntentResult(f"В {year} году — {spoken} {_plural(weeks, 'неделя', 'недели', 'недель')}.")
+    leap_q = re.fullmatch(r"(?:а |ну )?(?:високосный ли|високосен ли|високосный) (\d{4})(?: год)?|(?:а |ну )?(\d{4})(?: год)? високосный", clock_query)
+    if leap_q:
+        from calendar import isleap
+        year = int(leap_q[1] or leap_q[2])
+        days = 366 if isleap(year) else 365
+        if isleap(year):
+            return IntentResult(f"Да, {year} год високосный — в нём {_count_words(days)} {_plural(days, 'день', 'дня', 'дней')}.")
+        return IntentResult(f"Нет, {year} год не високосный — в нём {_count_words(days)} {_plural(days, 'день', 'дня', 'дней')}.")
+    season_start = re.fullmatch(r"(?:а |ну )?когда (?:начинается|наступает|начнется|начнётся) (весна|лето|осень|зима)", clock_query)
+    if season_start:
+        start = {"весна": (3, "Весна"), "лето": (6, "Лето"), "осень": (9, "Осень"), "зима": (12, "Зима")}[season_start[1]]
+        return IntentResult(f"{start[1]} начинается {_day_gen(1)} {_MONTHS_GEN[start[0] - 1]}.")
     if re.fullmatch(r"(?:(?:какая|какое|какой) (?:дата|число|день(?: недели)?)|(?:назови|скажи) (?:дату|число|день недели))(?: будет)? через месяц", clock_query):
         now = datetime.now(ZoneInfo(timezone))
         return IntentResult("Через месяц — " + _date_spelled(_add_months(now.date(), 1)))
@@ -322,6 +364,18 @@ def match(text: str, timezone: str = "Europe/Moscow") -> IntentResult | None:
         now = datetime.now(ZoneInfo(timezone))
         actual = _WEEKDAYS_FULL[now.weekday()]
         if actual == today_wd[1]:
+            return IntentResult(f"Да, сегодня {actual}.")
+        return IntentResult(f"Нет, сегодня {actual}.")
+    today_dm = re.fullmatch(
+        r"(?:а |ну )?сегодня (\d{1,2}) (января|февраля|марта|апреля|мая|июня|июля|августа|сентября|октября|ноября|декабря)"
+        r"(?: (\d{4})(?: года)?)?", clock_query)
+    if today_dm:
+        now = datetime.now(ZoneInfo(timezone))
+        month = _MONTHS_GEN.index(today_dm[2]) + 1
+        day = int(today_dm[1])
+        year = int(today_dm[3]) if today_dm[3] else None
+        actual = f"{_day_words(now.day)} {_MONTHS_GEN[now.month - 1]}"
+        if now.day == day and now.month == month and (year is None or now.year == year):
             return IntentResult(f"Да, сегодня {actual}.")
         return IntentResult(f"Нет, сегодня {actual}.")
     hol_today = re.fullmatch(
