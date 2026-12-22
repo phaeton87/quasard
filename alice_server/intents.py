@@ -156,6 +156,34 @@ def _span_spoken(seconds):
     return " ".join(parts)
 
 
+_ORD_NOM_UNITS = ("", "первый", "второй", "третий", "четвёртый", "пятый", "шестой", "седьмой", "восьмой", "девятый")
+_ORD_NOM_TEENS = ("", "десятый", "одиннадцатый", "двенадцатый", "тринадцатый", "четырнадцатый", "пятнадцатый",
+                  "шестнадцатый", "семнадцатый", "восемнадцатый", "девятнадцатый")
+_ORD_NOM_TENS = ("", "", "двадцатый", "тридцатый", "сороковой", "пятидесятый", "шестидесятый", "семидесятый",
+                 "восьмидесятый", "девяностый")
+
+
+def _ordinal_nom(n):
+    """1 → «первый», 26 → «двадцать шестой» (для «какой сейчас год?»)."""
+    if n < 10:
+        return _ORD_NOM_UNITS[n]
+    if n < 20:
+        return _ORD_NOM_TEENS[n - 9]
+    tens, units = divmod(n, 10)
+    if not units:
+        return _ORD_NOM_TENS[tens]
+    return _number(tens * 10) + " " + _ORD_NOM_UNITS[units]
+
+
+def _year_nom(year):
+    """2026 → «две тысячи двадцать шестой» (именительный падеж для ответа голосом)."""
+    if year == 2000:
+        return "двухтысячный"
+    if 2001 <= year <= 2099:
+        return "две тысячи " + _ordinal_nom(year - 2000)
+    return _year_words(year)
+
+
 def _month_shift(year, month, delta):
     total = year * 12 + (month - 1) + delta
     return total // 12, total % 12 + 1
@@ -322,6 +350,10 @@ def match(text: str, timezone: str = "Europe/Moscow") -> IntentResult | None:
     if re.fullmatch(r"(?:а |ну )?(?:какой|какой сейчас|сейчас какой) (?:сейчас )?месяц(?: (?:идет|сейчас|на дворе))?", clock_query):
         now = datetime.now(ZoneInfo(timezone))
         return IntentResult(f"Сейчас {_MONTHS_NOM[now.month - 1]}.")
+    year_now = re.fullmatch(r"(?:а |ну )?(?:какой|какой сейчас|сейчас какой) (?:сейчас )?год(?: сейчас| идет)?", clock_query)
+    if year_now:
+        now = datetime.now(ZoneInfo(timezone))
+        return IntentResult(f"Сейчас {_year_nom(now.year)} год.")
     season_now = re.fullmatch(r"(?:а |ну )?(?:какое|какой) (?:сейчас )?(?:время года|сезон)(?: сейчас)?", clock_query)
     if season_now:
         now = datetime.now(ZoneInfo(timezone))

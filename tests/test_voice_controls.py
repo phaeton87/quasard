@@ -432,6 +432,20 @@ class ClockTests(unittest.TestCase):
                     self.assertEqual(result.text, answer)
             self.assertIsNone(intents.match("Сколько дней прошло с 30 февраля?"))
 
+
+    def test_current_year_question(self):
+        for year, answer in ((2026, "Сейчас две тысячи двадцать шестой год."),
+                             (2027, "Сейчас две тысячи двадцать седьмой год."),
+                             (2030, "Сейчас две тысячи тридцатый год."),
+                             (2040, "Сейчас две тысячи сороковой год."),
+                             (2051, "Сейчас две тысячи пятьдесят первый год.")):
+            moment = datetime(year, 3, 1, 12, 0, tzinfo=timezone.utc)
+            with patch("alice_server.intents.datetime") as clock:
+                clock.now.side_effect = lambda tz: moment.astimezone(tz)
+                for phrase in ("Какой сейчас год?", "Сейчас какой год?", "Какой год сейчас?"):
+                    with self.subTest(year=year, phrase=phrase):
+                        self.assertEqual(intents.match(phrase).text, answer)
+
     def test_hour_and_minute_countdowns(self):
         def ask(moment, phrase):
             with patch("alice_server.intents.datetime") as clock:
