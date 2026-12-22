@@ -95,6 +95,20 @@ class ShoppingDialogTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(self.rows(), before)
         self.assertFalse(self.fx.model)
 
+    async def test_count_question_and_bought_history(self):
+        await self.say("Добавь в покупки хлеб и молоко")
+        self.assertIn("два пункта", await self.say("Сколько у меня покупок?"))
+        self.assertIn("два пункта", await self.say("Сколько покупок осталось?"))
+        self.assertIn("ничего не отмечено", await self.say("Что я уже купил?"))
+        await self.say("Купил хлеб")
+        reply = await self.say("Что я уже купил?")
+        self.assertIn("Куплено", reply)
+        self.assertIn("хлеб", reply)
+        self.assertEqual(self.titles(), ["молоко"])
+        await self.say("Купил молоко")
+        self.assertIn("молоко", await self.say("Что я уже купил?"))
+        self.assertFalse(self.fx.model)
+
     async def test_completion_and_removal_are_scoped(self):
         await self.say("Добавь в покупки хлеб, молоко, кофе, сыр, яйца и масло")
         self.db.add_item("other", "shopping", "хлеб")

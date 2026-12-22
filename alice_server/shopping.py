@@ -62,6 +62,10 @@ def _parse(t, active, asked=False):
     if re.fullmatch(rf"(?:а )?сколько (?:всего )?(?:(?:пунктов|позиций|товаров|продуктов) )?"
                     rf"(?:у нас |у меня )?{_IN}", t):
         return Request("count")
+    if (re.fullmatch(r"(?:а )?сколько(?: (?:сейчас|всего|еще|у меня|у нас|осталось|в списке|покупок|покупки|"
+                    r"позиций|пунктов|товаров|продуктов))+", t)
+            and re.search(r"\b(?:покуп\w*|позиц\w*|пункт\w*|товар\w*|продукт\w*)\b", t)):
+        return Request("count")
     if t == "очисти список покупок":
         return Request("clear")
     if m := (re.fullmatch(rf"(?:и |а )?еще (?:добавь |запиши )?{_TO} (.+)", t)
@@ -76,6 +80,8 @@ def _parse(t, active, asked=False):
              or re.fullmatch(rf"{_IN} (?:исправь|замени|поменяй) (.+?) на (.+)", t)
              or re.fullmatch(rf"(?:исправь|замени|поменяй) (.+?) на (.+) {_IN}", t)):
         return Request("rename", m[1], m[2])
+    if re.fullmatch(r"что (?:я |мы )?(?:уже )?(?:купил[аи]?|взял[аи]?)|что (?:уже )?куплено", t):
+        return Request("bought_list")
     if m := re.fullmatch(r"(?:(?:я|мы) )?(?:уже )?купил[аи]? (.+)", t):
         return Request("bought", m[1])
     # Don't interpret a dictated note, a reminder or a new command by its tail.
@@ -197,6 +203,10 @@ def respond(store, device, t, raw, dialog, now, prior):
         remember()
         n = len(rows)
         return f"В списке покупок {_number(n) if n < 100 else n} {_plural(n, 'пункт', 'пункта', 'пунктов')}."
+    if req.action == "bought_list":
+        remember()
+        done = [r["title"] for r in store.items(device, "shopping", True) if r["done"]]
+        return "Куплено: " + "; ".join(done) + "." if done else "Пока ничего не отмечено купленным."
     if req.action == "decline":
         if names.count(req.item) == 1:
             remember()
