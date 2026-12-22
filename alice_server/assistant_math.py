@@ -106,6 +106,7 @@ def _calculate(text):
     explicit = re.match(r"(?:посчитай|вычисли|сколько будет|чему равно)\s+", t)
     expression = t[explicit.end():] if explicit else t
     expression = expression.replace("в квадрате", "**2").replace("в кубе", "**3")
+    expression = re.sub(r"\bв (\d+(?:\.\d+)?) степени\b", r"** \1", expression)
     for words, symbol in (("умножить на|умножь на|умножить|помножить на", "*"), ("разделить на|поделить на|раздели на|делить на", "/"), ("в степени", "**"), ("плюс", "+"), ("минус", "-")):
         expression = re.sub(r"\b(?:" + words + r")\b", symbol, expression)
     if not re.fullmatch(r"[\d.\s()+*/%\-]+", expression) or not re.search(r"[+*/%\-]", expression):
