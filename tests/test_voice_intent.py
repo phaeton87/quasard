@@ -259,6 +259,14 @@ class VoiceIntentTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn("На сегодня", said)
                 self.assertIn("записанных событий", said)
 
+    async def test_napominay_recurring_reminders(self):
+        said = await self.say("Напоминай каждый день в 8 утра пить таблетки")
+        self.assertIn("Напоминание: пить таблетки", said)
+        self.assertIn("С повторением", said)
+        said = await self.say("Напоминай по будням в 9 утра про зарядку")
+        self.assertIn("Напоминание: про зарядку", said)
+        self.assertIn("По будням", said)
+
     async def test_add_to_schedule_creates_reminder(self):
         said = await self.say("Добавь в расписание завтра в 10 утра стоматолог")
         self.assertIn("Напоминание: стоматолог", said)

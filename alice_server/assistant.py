@@ -1794,15 +1794,15 @@ class Assistant:
                 return self.create_schedule(device, "reminder", label or "событие", due, rec, dialog=dialog, source=t)
             return Reply("На какое время записать? Например: завтра в десять утра.", True)
 
-        if re.match(r"(?:поставь|запусти|включи|установи|заведи|создай|таймер|будильник|напомни|разбуди)\b", t) and (timer_words or t.startswith(("напомни", "разбуди"))):
-            kind = "reminder" if t.startswith("напомни") or "напоминание" in t else "alarm" if "будильник" in t or t.startswith("разбуди") else "timer"
+        if re.match(r"(?:поставь|запусти|включи|установи|заведи|создай|таймер|будильник|напомни|напоминай|разбуди)\b", t) and (timer_words or t.startswith(("напомни", "напоминай", "разбуди"))):
+            kind = "reminder" if t.startswith(("напомни", "напоминай")) or "напоминание" in t else "alarm" if "будильник" in t or t.startswith("разбуди") else "timer"
             if kind == "alarm" and re.search(r"\b(?:или|либо|нет|ой|точнее|вернее)\b", t):
                 day = re.search(r"\b(?:сегодня|завтра|послезавтра)\b", t)
                 t = "будильник" + (" " + day[0] if day else "")
             due, rec, label = when(t, tz=self.tz)
             if not due and kind != "timer":
                 label = re.sub(r"\b(?:сегодня|завтра|послезавтра)\b", "", label)
-            label = re.sub(r"^(?:(?:поставь|запусти|включи|установи|заведи|создай) )?(?:мне |меня )?(?:таймер|будильник|напоминание|напомни|разбуди)(?: мне| меня)?\s*", "", label)
+            label = re.sub(r"^(?:(?:поставь|запусти|включи|установи|заведи|создай) )?(?:мне |меня )?(?:таймер|будильник|напоминание|напомни|напоминай|разбуди)(?: мне| меня)?\s*", "", label)
             label = normal(re.sub(r"\b(?:под названием|с названием|называется)\b", "", label))
             if kind == "reminder" and not label and due:
                 self.store.set_context(device, pending="schedule_label", due=due, recurrence=rec,
