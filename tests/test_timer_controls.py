@@ -56,6 +56,17 @@ class TimerControls(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.job(self.eggs)["status"], "cancelled")
         self.assertEqual(self.job(self.tea)["status"], "active")
 
+    async def test_status_question_lists_timers(self):
+        before = self.fx.jobs()
+        for phrase in ("Что с таймером?", "Что там с моим таймером?", "Как мой таймер?",
+                       "Статус таймеров", "Таймер ещё идёт?"):
+            with self.subTest(phrase=phrase):
+                answer = await self.say(phrase)
+                self.assertIn("Таймеры:", answer)
+                self.assertIn("чай", answer)
+                self.assertIn("яйца", answer)
+        self.assertEqual(before, self.fx.jobs())
+
     async def test_repeat_and_select_named_timer(self):
         answer = await self.say("Продли таймер на полторы минуты")
         self.assertIn("Какой таймер", answer)
