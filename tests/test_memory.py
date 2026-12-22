@@ -73,6 +73,15 @@ class MemoryVoiceTests(unittest.IsolatedAsyncioTestCase):
         reply = await self.a.handle("s", "что ты помнишь про очки")
         self.assertIn("тумбе", reply.text)
 
+    async def test_show_memory_natural_questions(self):
+        await self.a.handle("s", "запомни ключи в ящике")
+        for phrase in ("что ты обо мне знаешь", "что ты знаешь обо мне", "что ты знаешь про меня",
+                       "что ты обо мне помнишь", "что ты помнишь обо мне"):
+            with self.subTest(phrase=phrase):
+                reply = await self.a.handle("s", phrase)
+                self.assertIn("Я помню", reply.text)
+                self.assertIn("ключи", reply.text)
+
     async def test_sources_and_dates_in_answers(self):
         await self.a.handle("s", "запомни отпуск в сентябре")
         reply = await self.a.handle("s", "что мы решили про отпуск")
