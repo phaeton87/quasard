@@ -70,6 +70,16 @@ class HouseholdTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Готово", await self.say("Заверши дело полить цветы"))
         self.assertEqual([i["title"] for i in (await self.get(self.tablet))["items"]], ["позвонить врачу"])
 
+    async def test_todo_done_phrases_and_done_list(self):
+        await self.say("Добавь дело позвонить маме")
+        await self.say("Добавь дело купить хлеб")
+        self.assertIn("Выполненных дел нет", await self.say("Какие дела выполнены?"))
+        self.assertIn("Готово", await self.say("Сделал дело позвонить маме"))
+        reply = await self.say("Какие дела выполнены?")
+        self.assertIn("позвонить маме", reply)
+        self.assertIn("позвонить маме", await self.say("Что я сделал?"))
+        self.assertEqual([r["title"] for r in self.store.items("speaker", "todo")], ["купить хлеб"])
+
     async def test_local_history_reuses_question_format_without_editing_saved_text(self):
         with patch("alice_server.assistant_store.time.time", return_value=1704067200):
             self.store.remember_turn("speaker", "Первая планета?", "Меркурий.")
