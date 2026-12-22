@@ -276,6 +276,14 @@ class VoiceIntentTests(unittest.IsolatedAsyncioTestCase):
         said = await self.say("Добавь в расписание стоматолога")
         self.assertIn("На какое время записать", said)
 
+    async def test_calendar_word_questions_use_agenda(self):
+        for phrase in ("Что у меня в календаре?", "Какие события в календаре?", "Что в календаре на завтра?",
+                       "Покажи календарь", "Что у меня в календаре на сегодня?", "Есть ли события на неделе?"):
+            self.f.a.store.set_context("speaker")
+            with self.subTest(phrase=phrase):
+                said = await self.say(phrase)
+                self.assertIn("записанных событий", said)
+
     async def test_what_watching_with_idle_tv_replies_honestly(self):
         for phrase in ("Что я смотрю?", "Что я сейчас смотрю?"):
             with self.subTest(phrase=phrase):
