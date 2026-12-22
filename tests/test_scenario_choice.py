@@ -138,6 +138,17 @@ class ScenarioChoiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.saved(), [HOME, CINEMA], "данные не изменены")
         self.assertEqual(self.a.store.jobs("d"), [])
 
+    async def test_list_scenarios_natural_questions(self):
+        self.seed([dict(HOME), dict(CINEMA)])
+        for phrase in ("какие сценарии есть", "какие у меня сценарии", "какие сценарии",
+                       "какие сценарии сохранены", "что за сценарии"):
+            with self.subTest(phrase=phrase):
+                reply = await self.say(phrase)
+                self.assertIn("Вечер дома", reply.text)
+                self.assertIn("Вечер кино", reply.text)
+        self.assertEqual(self.calls, [])
+        self.assertEqual(self.ctx(), {})
+
     async def test_cancel_clears_without_running(self):
         await self.enumerate_both()
         reply = await self.say("отмена")

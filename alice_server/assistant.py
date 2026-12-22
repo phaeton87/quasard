@@ -1599,7 +1599,8 @@ class Assistant:
                 return Reply(f"У сценария «{want}» нет отложенных шагов — я ничего не менял.")
             return Reply(f"Сценарий «{want}» не найден — я ничего не менял.", True)
         custom = self.store.setting(device, "custom_scenarios", []) or []
-        if re.fullmatch(r"(?:покажи|перечисли|читай)\s+(?:мои\s+)?сценарии\b", t):
+        if (re.fullmatch(r"(?:покажи|перечисли|читай)\s+(?:мои\s+)?сценарии\b", t)
+                or re.fullmatch(r"(?:какие|что за)\s+(?:у меня\s+)?(?:есть\s+)?сценарии(?:\s+(?:есть|у меня|сохранены))?", t)):
             labels = [str(s.get("label", "")) for s in custom if s.get("label")]
             if not labels:
                 return Reply("Сохранённых сценариев нет.", True)
