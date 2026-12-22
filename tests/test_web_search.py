@@ -57,6 +57,22 @@ class ContextTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(ctx, "результаты")
         mock.assert_awaited_once_with("курс биткоина")
 
+    async def test_crypto_currency_question_is_not_answered_with_cbr_rates(self):
+        for phrase in ("Какой курс биткоина?", "курс эфириума", "курс bitcoin"):
+            with self.subTest(phrase=phrase):
+                with patch.object(webtools, "_cached_fetch", AsyncMock(return_value=None)) as fetch:
+                    ctx = await webtools.context_for(phrase)
+                self.assertIn("ЦБ РФ", ctx)
+                self.assertIn("не устанавливает", ctx)
+                fetch.assert_not_awaited()
+
+    async def test_cbr_currency_still_uses_cbr_xml(self):
+        xml = ('<ValCurs Date="23.12.2026"><Valute><CharCode>USD</CharCode><Nominal>1</Nominal>'
+               '<Value>82,76</Value></Valute></ValCurs>')
+        with patch.object(webtools, "_cached_fetch", AsyncMock(return_value=xml)):
+            ctx = await webtools.context_for("Какой курс доллара?")
+        self.assertIn("1 USD = 82.76", ctx)
+
     async def test_hint_without_topic(self):
         ctx = await webtools.context_for("ебарашка, поищи в интернете.")
         self.assertIn("не назвал тему", ctx)

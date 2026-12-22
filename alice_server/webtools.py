@@ -397,7 +397,13 @@ async def _cached_fetch(key: str, ttl: float, url: str, params: dict | None = No
     return r.text
 
 
+_CRYPTO_RE = re.compile(r"\b(?:биткоин\w*|биткойн\w*|bitcoin\w*|btc|эфир\w*|ethereum|крипт\w*)\b", re.I)
+
+
 async def _currency(text: str) -> str | None:
+    if _CRYPTO_RE.search(text):
+        return ("Курс криптовалют ЦБ РФ не устанавливает. Могу поискать в интернете — "
+                "скажи «погугли курс биткоина».")
     xml = await _cached_fetch("cbr", 6 * 3600, "https://www.cbr.ru/scripts/XML_daily.asp")
     if xml is None:
         return None
