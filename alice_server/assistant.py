@@ -1784,6 +1784,15 @@ class Assistant:
                 return Reply(f"Перенесла будильник: прозвенит {spoken}.")
             return Reply(f"Перенесла будильники: прозвенят {spoken}.")
 
+        if (re.match(r"(?:добавь|запиши|внеси|запланируй|поставь|назначь)\b", t)
+                and (re.search(r"\b(?:расписани\w*|календар\w*)\b", t) or t.startswith("запланируй"))):
+            due, rec, label = when(t, tz=self.tz)
+            if due:
+                label = re.sub(r"^(?:добавь|запиши|внеси|запланируй|поставь|назначь)\s+(?:(?:в|во)\s+)?"
+                               r"(?:(?:расписание|календарь|план)\s+)?", "", label).strip()
+                return self.create_schedule(device, "reminder", label or "событие", due, rec, dialog=dialog, source=t)
+            return Reply("На какое время записать? Например: завтра в десять утра.", True)
+
         if re.match(r"(?:поставь|запусти|включи|установи|заведи|создай|таймер|будильник|напомни|разбуди)\b", t) and (timer_words or t.startswith(("напомни", "разбуди"))):
             kind = "reminder" if t.startswith("напомни") or "напоминание" in t else "alarm" if "будильник" in t or t.startswith("разбуди") else "timer"
             if kind == "alarm" and re.search(r"\b(?:или|либо|нет|ой|точнее|вернее)\b", t):
