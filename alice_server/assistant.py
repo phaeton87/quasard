@@ -1803,10 +1803,19 @@ class Assistant:
         weather_followup = ctx.get("topic") == "weather" and re.fullmatch(
             r"(?:а )?(?:завтра|послезавтра|вечером|утром|на выходных|на неделю|"
             r"во? (?:понедельник|вторник|среду|четверг|пятницу|субботу|воскресенье))", t)
-        if is_weather_query(t) or _CURRENCY_RE.search(t) or _NEWS_RE.search(t) or weather_followup:
-            query = ("погода " + t + " " + ctx.get("place", "")) if weather_followup else text
+        weather_city = ctx.get("topic") == "weather" and re.fullmatch(
+            r"(?:а )?(?:в|во) [а-яa-z-]+(?: [а-яa-z-]+){0,2}", t)
+        if is_weather_query(t) or _CURRENCY_RE.search(t) or _NEWS_RE.search(t) or weather_followup or weather_city:
+            if weather_city:
+                query = "погода " + t
+            elif weather_followup:
+                query = "погода " + t + " " + ctx.get("place", "")
+            else:
+                query = text
             data = await context_for(query)
             if is_weather_query(query) and not weather_followup:
+                self.store.set_context(device, topic="weather", place=spoken_place(query))
+            elif weather_city and data:
                 self.store.set_context(device, topic="weather", place=spoken_place(query))
             return Reply(data or "Свежие данные сейчас получить не удалось. Попробуй чуть позже.")
         from .webtools import _HOROSCOPE_RE, zodiac_sign, horoscope_context

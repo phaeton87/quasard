@@ -25,7 +25,7 @@ log = logging.getLogger("webtools")
 TZ = ZoneInfo("Europe/Moscow")
 DEFAULT_CITY = "Москва"
 
-_WEATHER_RE = re.compile(r"\b(погод\w*|температур\w*|дожд\w*|снег\w*|ветер|жарко|холодно|градус\w*)\b", re.I)
+_WEATHER_RE = re.compile(r"\b(погод\w*|температур\w*|дожд\w*|снег\w*|ветер|жарко|холодно|градус\w*|зонт\w*)\b", re.I)
 _CURRENCY_RE = re.compile(r"\b(курс\w*|доллар\w*|евро|юан\w*|валют\w*)\b", re.I)
 _NEWS_RE = re.compile(r"\b(новост\w*|что нового|что случилось|что происходит в мире|свежие события)\b", re.I)
 
