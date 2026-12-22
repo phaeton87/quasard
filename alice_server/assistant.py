@@ -2342,6 +2342,16 @@ class Assistant:
             which = "первую или вторую" if len(rows) == 2 else "первую, вторую или третью"
             return Reply(head + ": " + "; ".join("«" + r["title"] + "»" for r in named)
                           + ". Какую прочитать? Скажи: " + which + ".", True)
+        m = re.fullmatch(r"удали (последнюю|первую|вторую|третью) заметку", t)
+        if m:
+            rows = self.store.items(device, "note")[-10:]
+            if not rows:
+                return Reply("Заметок пока нет.")
+            idx = {"последнюю": len(rows) - 1, "первую": 0, "вторую": 1, "третью": 2}[m[1]]
+            if idx >= len(rows):
+                return Reply("Не нашла такую заметку.")
+            self.store.change_item(device, rows[idx]["id"], delete=True)
+            return Reply("Заметка удалена.")
         m = re.fullmatch(r"удали заметку (.+)", t)
         if m:
             rows = self.store.items(device, "note")[-10:]

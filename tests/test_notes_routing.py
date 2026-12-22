@@ -101,6 +101,32 @@ class NotesRoutingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.notes(), [])
         self.assertIn("удалена", reply.text.lower())
 
+    async def test_ordinal_delete_phrases(self):
+        self.seed("первая")
+        self.seed("вторая")
+        self.seed("третья")
+        reply = await self.a.handle("d", "удали последнюю заметку")
+        self.assertEqual(self.notes(), ["первая", "вторая"])
+        self.assertIn("удалена", reply.text.lower())
+        reply = await self.a.handle("d", "удали первую заметку")
+        self.assertEqual(self.notes(), ["вторая"])
+        self.assertIn("удалена", reply.text.lower())
+        self.seed("третья")
+        self.seed("четвёртая")
+        self.assertEqual(self.notes(), ["вторая", "третья", "четвёртая"])
+        reply = await self.a.handle("d", "удали вторую заметку")
+        self.assertEqual(self.notes(), ["вторая", "четвёртая"])
+        self.assertIn("удалена", reply.text.lower())
+        reply = await self.a.handle("d", "удали третью заметку")
+        self.assertEqual(self.notes(), ["вторая", "четвёртая"])
+        self.assertIn("не нашла", reply.text.lower())
+
+    async def test_ordinal_delete_when_empty(self):
+        reply = await self.a.handle("d", "удали последнюю заметку")
+        self.assertEqual(self.notes(), [])
+        self.assertIn("нет", reply.text.lower())
+        self.assertEqual(self.side_effects(), (0, 0, 0))
+
     async def test_conversation_fallback_writes_nothing(self):
         await self.a.handle("d", "как дела дома")
         self.assertEqual(self.notes(), [])
