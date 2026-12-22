@@ -154,6 +154,13 @@ class VoiceIntentTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("праздника", said)
         self.assertIn("в другом городе", said)
 
+    async def test_general_voice_help_natural_phrasings(self):
+        for phrase in ("расскажи, что ты умеешь", "что ты ещё умеешь", "перечисли свои команды"):
+            with self.subTest(phrase=phrase):
+                said = await self.say(phrase)
+                self.assertIn("TorrMon", said)
+                self.assertIn("праздника", said)
+
     async def test_fresh_emby_trigger_covers_natural_phrasings(self):
         async def request(method, path, **kwargs):
             return {"Items": [{"Id": "n1", "Name": "Камбэк. В лето", "Type": "Movie",
@@ -194,7 +201,9 @@ class VoiceIntentTests(unittest.IsolatedAsyncioTestCase):
         for phrase in ("что ты умеешь", "что ты умеешь делать", "что ты можешь", "какие у тебя команды",
                        "какие у тебя есть команды", "какие команды", "какие команды ты знаешь",
                        "какие у тебя возможности",
-                       "твои возможности", "что умеет колонка", "помощь", "справка"):
+                       "твои возможности", "что умеет колонка", "помощь", "справка",
+                       "расскажи, что ты умеешь", "расскажи что ты можешь", "что ты ещё умеешь",
+                       "расскажи о своих возможностях", "перечисли свои команды", "покажи команды"):
             with self.subTest(phrase=phrase):
                 self.assertTrue(help_request(phrase), phrase)
         for phrase in ("что ты умеешь в эмби", "что ты умеешь в torrmon", "что ты можешь приготовить",
