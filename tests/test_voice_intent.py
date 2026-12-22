@@ -151,6 +151,8 @@ class VoiceIntentTests(unittest.IsolatedAsyncioTestCase):
         said = await self.say("что ты умеешь")
         self.assertIn("TorrMon", said)
         self.assertIn("таймеры", said)
+        self.assertIn("праздника", said)
+        self.assertIn("в другом городе", said)
 
     async def test_fresh_emby_trigger_covers_natural_phrasings(self):
         async def request(method, path, **kwargs):
