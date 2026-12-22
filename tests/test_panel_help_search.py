@@ -193,6 +193,12 @@ class HelpSearchTests(unittest.TestCase):
         self.assertIn("новосибирск", results[0].lower())
         page.close()
 
+    def test_soft_sign_stem_does_not_match_polnostyu(self):
+        page = self.open_help(390, 844)
+        results = self.search(page, "полночь")
+        self.assertFalse(any("полностью" in r for r in results), results[:3])
+        page.close()
+
     def test_copy_button_copies_phrase_without_side_effects(self):
         """Копирование примера кладёт фразу в буфер и ничего не запускает."""
         page = self.open_help(390, 844, clipboard=True)

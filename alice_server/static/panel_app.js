@@ -2,7 +2,7 @@
    (планы, память, история, настройки, диагностика, о приложении). */
 const { createApp, reactive, ref, computed, watch, onMounted, onUnmounted, nextTick } = Vue;
 
-const PANEL_VERSION = "4.0.15";
+const PANEL_VERSION = "4.0.16";
 const FLASH_LEVELS = { none: "Выключены", low: "Низкий", high: "Высокий", max: "Максимальный" };
 
 function freshDrafts() {
@@ -2975,7 +2975,10 @@ function helpScore(item, needle) {
   const tokens = needle.split(/\s+/).filter((w) => w.length >= 4);
   if (!tokens.length) return 0;
   const match = (words) => tokens.every((t) => {
-    const stem = t.slice(0, t.length <= 5 ? 4 : Math.max(5, t.length - 2));
+    let stem = t.slice(0, t.length <= 5 ? 4 : Math.max(5, t.length - 2));
+    // «полночь» ищет слова на «полноч…», а не «полностью»: для слов на ь/й
+    // общее начало слова сохраняет последнюю букву.
+    if (/[ьй]$/.test(t)) stem = t.slice(0, t.length - 1);
     return words.some((w) => w.includes(t) || w.startsWith(stem));
   });
   if (match(q.split(/\s+/))) return 3;
