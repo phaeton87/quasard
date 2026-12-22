@@ -2,7 +2,7 @@
    (планы, память, история, настройки, диагностика, о приложении). */
 const { createApp, reactive, ref, computed, watch, onMounted, onUnmounted, nextTick } = Vue;
 
-const PANEL_VERSION = "4.0.13";
+const PANEL_VERSION = "4.0.14";
 const FLASH_LEVELS = { none: "Выключены", low: "Низкий", high: "Высокий", max: "Максимальный" };
 
 function freshDrafts() {
@@ -2963,22 +2963,27 @@ const HELP_SECTIONS = [
   ] },
 ];
 
-function helpMatches(item, needle) {
-  // Поиск своими словами: каждое слово запроса (от 4 букв) должно находиться —
-  // точной подстрокой или общим началом слова (девятая ↔ девятую). Короткие запросы
-  // (< 4 букв у всех слов) ищутся прежней точной подстрокой.
-  const hay = (item.q + " " + item.a).toLowerCase().replace(/ё/g, "е");
-  if (hay.includes(needle)) return true;
+function helpScore(item, needle) {
+  // 0 — нет совпадения; выше — лучшее: точная подстрока во фразе-примере (4),
+  // общее начало слова во фразе (3), точная подстрока в пояснении (2), общее
+  // начало в пояснении (1). Так «новости» ведут к новостям, а не к «Новосибирску»
+  // из общего префикса «новос»; «гороскоп» не находится через «город».
+  const q = item.q.toLowerCase().replace(/ё/g, "е");
+  const a = item.a.toLowerCase().replace(/ё/g, "е");
+  if (q.includes(needle)) return 4;
+  if (a.includes(needle)) return 2;
   const tokens = needle.split(/\s+/).filter((w) => w.length >= 4);
-  if (!tokens.length) return false;
-  const words = hay.split(/\s+/);
-  return tokens.every((t) => {
-    // Для длинных слов общий префикс длиннее 4 букв: «гороскоп» не должен
-    // находиться через «город», а «погода» — через «поговорим».
+  if (!tokens.length) return 0;
+  const match = (words) => tokens.every((t) => {
     const stem = t.slice(0, t.length <= 5 ? 4 : Math.max(5, t.length - 2));
     return words.some((w) => w.includes(t) || w.startsWith(stem));
   });
+  if (match(q.split(/\s+/))) return 3;
+  if (match((q + " " + a).split(/\s+/))) return 1;
+  return 0;
 }
+
+function helpMatches(item, needle) { return helpScore(item, needle) > 0; }
 
 const helpView = {
   setup() {
@@ -2992,16 +2997,17 @@ const helpView = {
     let copyTimer = null;
     const sections = computed(() => {
       if (!needle.value) return HELP_SECTIONS;
-      // Фраза-пример важнее простого упоминания в пояснении: сначала разделы и
-      // пункты, где запрос совпал с самой фразой (иначе «таймер» ведёт на пункт,
-      // где слово лишь упомянуто в ответе).
-      const inTitle = (i) => helpMatches({ q: i.q, a: "" }, needle.value);
+      // Фраза-пример важнее простого упоминания в пояснении: точное совпадение
+      // во фразе (4) → общее начало слова во фразе (3) → точное в пояснении (2) →
+      // общее начало в пояснении (1). Лучший пункт раздела задаёт порядок разделов.
+      const score = (i) => helpScore(i, needle.value);
       const rows = HELP_SECTIONS.map((s) => {
-        const items = s.items.filter((i) => helpMatches(i, needle.value));
-        items.sort((a, b) => Number(inTitle(b)) - Number(inTitle(a)));
-        return { title: s.title, items, titled: items.some(inTitle) };
+        const items = s.items.filter((i) => score(i) > 0);
+        items.sort((a, b) => score(b) - score(a));
+        return { title: s.title, items, score: items.length ? score(items[0]) : 0 };
       }).filter((s) => s.items.length);
-      return [...rows.filter((s) => s.titled), ...rows.filter((s) => !s.titled)];
+      rows.sort((a, b) => b.score - a.score);
+      return rows;
     });
     const total = computed(() => sections.value.reduce((sum, section) => sum + section.items.length, 0));
     function openInChat(it) {

@@ -182,6 +182,17 @@ class HelpSearchTests(unittest.TestCase):
         self.assertNotIn("погода", results[0])
         page.close()
 
+    def test_exact_word_match_ranks_above_shared_stem(self):
+        page = self.open_help(390, 844)
+        results = self.search(page, "новости")
+        self.assertTrue(results)
+        self.assertIn("новости", results[0].lower())
+        self.assertNotIn("новосибирск", results[0].lower())
+        results = self.search(page, "новосибирск")
+        self.assertTrue(results)
+        self.assertIn("новосибирск", results[0].lower())
+        page.close()
+
     def test_copy_button_copies_phrase_without_side_effects(self):
         """Копирование примера кладёт фразу в буфер и ничего не запускает."""
         page = self.open_help(390, 844, clipboard=True)
