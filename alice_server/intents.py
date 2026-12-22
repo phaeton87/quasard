@@ -241,7 +241,9 @@ def match(text: str, timezone: str = "Europe/Moscow") -> IntentResult | None:
         tail = {"новый год": "нового года", "лето": "лета", "весну": "весны",
                 "осень": "осени", "зиму": "зимы"}.get(via_days[1].strip(), via_days[1].strip())
         clock_query = "сколько дней осталось до " + tail
-    if re.fullmatch(r"(?:(?:какая|какое|какой) (?:дата|число)|какой день(?: недели)?|дат[ау]|сегодняшн(?:яя|юю) дат[ау]|число)", date_query):
+    if re.fullmatch(r"(?:(?:какая|какое|какой) (?:дата|число)|какой день(?: недели)?|дат[ау]|сегодняшн(?:яя|юю) дат[ау]|число)"
+                    r"(?: и (?:день недели|день))?"
+                    r"|(?:день недели|день) (?:какой|какой сейчас|сейчас какой)", date_query):
         now = datetime.now(ZoneInfo(timezone))
         weekdays = ("понедельник", "вторник", "среда", "четверг", "пятница", "суббота", "воскресенье")
         months = ("января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября", "ноября", "декабря")
@@ -347,10 +349,12 @@ def match(text: str, timezone: str = "Europe/Moscow") -> IntentResult | None:
             year += 1
         days = _days_in_month(year, month)
         return IntentResult(f"В {_MONTHS_PREP[month - 1]} {year} года — {_count_words(days)} {_plural(days, 'день', 'дня', 'дней')}.")
-    if re.fullmatch(r"(?:а |ну )?(?:какой|какой сейчас|сейчас какой) (?:сейчас )?месяц(?: (?:идет|сейчас|на дворе))?", clock_query):
+    if re.fullmatch(r"(?:а |ну )?(?:(?:какой|какой сейчас|сейчас какой) (?:сейчас )?месяц(?: (?:идет|сейчас|на дворе))?"
+                    r"|месяц (?:какой|какой сейчас|сейчас какой)(?: (?:идет|сейчас|на дворе))?)", clock_query):
         now = datetime.now(ZoneInfo(timezone))
         return IntentResult(f"Сейчас {_MONTHS_NOM[now.month - 1]}.")
-    year_now = re.fullmatch(r"(?:а |ну )?(?:какой|какой сейчас|сейчас какой) (?:сейчас )?год(?: сейчас| идет)?", clock_query)
+    year_now = re.fullmatch(r"(?:а |ну )?(?:(?:какой|какой сейчас|сейчас какой) (?:сейчас )?год(?: сейчас| идет)?"
+                            r"|год (?:какой|какой сейчас|сейчас какой)(?: сейчас| идет)?)", clock_query)
     if year_now:
         now = datetime.now(ZoneInfo(timezone))
         return IntentResult(f"Сейчас {_year_nom(now.year)} год.")
@@ -504,7 +508,8 @@ def match(text: str, timezone: str = "Europe/Moscow") -> IntentResult | None:
                 where = city[0].upper() + city[1:]
                 return IntentResult(f"{where} сейчас {_number(now.hour)} {_plural(now.hour, 'час', 'часа', 'часов')} "
                                     f"{_number(now.minute, feminine=True)} {_plural(now.minute, 'минута', 'минуты', 'минут')}.")
-    if re.fullmatch(r"(?:сейчас )?(?:который (?:сейчас )?час|сколько (?:сейчас )?(?:времени|время)(?: сейчас)?|какое (?:сейчас )?время|текущее время|время(?: сейчас)?)", clock_query):
+    if re.fullmatch(r"(?:сейчас )?(?:который (?:сейчас )?час|сколько (?:сейчас )?(?:времени|время)(?: сейчас)?|какое (?:сейчас )?время|текущее время|время(?: сейчас)?"
+                    r"|время (?:сколько|который (?:сейчас )?час|сейчас сколько))", clock_query):
         now = datetime.now(ZoneInfo(timezone))
         return IntentResult(f"Сейчас {_number(now.hour)} {_plural(now.hour, 'час', 'часа', 'часов')} "
                             f"{_number(now.minute, feminine=True)} {_plural(now.minute, 'минута', 'минуты', 'минут')}.")

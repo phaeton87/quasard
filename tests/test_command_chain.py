@@ -107,6 +107,12 @@ class ParseTests(unittest.TestCase):
                 self.assertTrue(batch and batch.error and not batch.steps)
 
 
+    def test_combined_date_question_is_not_a_chain(self):
+        for text in ("Какое сегодня число и день недели?", "Какое сегодня число, и какой день недели?"):
+            with self.subTest(text=text):
+                self.assertIsNone(parse(text, TZ))
+
+
 class VoiceTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.fx = voice.VoiceIntentTests()

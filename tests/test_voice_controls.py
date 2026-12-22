@@ -446,6 +446,22 @@ class ClockTests(unittest.TestCase):
                     with self.subTest(year=year, phrase=phrase):
                         self.assertEqual(intents.match(phrase).text, answer)
 
+
+    def test_time_date_postfix_phrasings(self):
+        moment = datetime(2026, 12, 22, 12, 0, tzinfo=timezone.utc)  # 15:00 MSK
+        expected = {
+            "Время сколько?": "Сейчас пятнадцать часов ноль минут.",
+            "Месяц какой?": "Сейчас декабрь.",
+            "Год какой?": "Сейчас две тысячи двадцать шестой год.",
+            "День недели какой?": "Сегодня вторник, двадцать второе декабря две тысячи двадцать шестого года.",
+            "Какое сегодня число и день недели?": "Сегодня вторник, двадцать второе декабря две тысячи двадцать шестого года.",
+        }
+        with patch("alice_server.intents.datetime") as clock:
+            clock.now.side_effect = lambda tz: moment.astimezone(tz)
+            for phrase, answer in expected.items():
+                with self.subTest(phrase=phrase):
+                    self.assertEqual(intents.match(phrase).text, answer)
+
     def test_hour_and_minute_countdowns(self):
         def ask(moment, phrase):
             with patch("alice_server.intents.datetime") as clock:
