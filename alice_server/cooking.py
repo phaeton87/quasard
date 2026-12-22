@@ -50,7 +50,8 @@ async def handle(assistant, device, text):
     if count is not None and not 1 <= count <= 30:
         return Reply("Укажи от одной до тридцати порций.")
     title = re.sub(r"на \d+ порци\w*", "", n).strip()
-    title = {"гречку": "гречка", "овсянку": "овсянка"}.get(title, title)
+    title = {"гречку": "гречка", "овсянку": "овсянка", "омлета": "омлет", "гречки": "гречка", "риса": "рис",
+             "блинов": "блины", "овсянки": "овсянка", "макарон": "макароны"}.get(title, title)
     recipe = RECIPES.get(title)
     if not recipe:
         try:

@@ -292,6 +292,14 @@ class AssistantTests(unittest.IsolatedAsyncioTestCase):
         second = Assistant(self.svc)
         self.assertIn("Шаг 2", (await second.handle("s", "следующий шаг")).text)
 
+    async def test_recipe_genitive_titles(self):
+        for phrase, dish in (("рецепт омлета", "омлет"), ("рецепт гречки", "гречка"), ("рецепт риса", "рис"),
+                             ("рецепт блинов", "блины"), ("рецепт овсянки", "овсянка"), ("рецепт макарон", "макароны")):
+            with self.subTest(phrase=phrase):
+                self.a.store.set_setting("s", "recipe", None)
+                reply = await self.a.handle("s", phrase)
+                self.assertIn("Готовим " + dish, reply.text)
+
     async def test_vacuum_clarification_does_not_clean_all_rooms(self):
         self.assertTrue((await self.a.handle("s", "помой")).listen)
         self.svc.vacuum.execute.assert_not_awaited()
