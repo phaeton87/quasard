@@ -140,6 +140,22 @@ _MONTHS_NOM = ("январь", "февраль", "март", "апрель", "м
 _MONTHS_PREP = ("январе", "феврале", "марте", "апреле", "мае", "июне", "июле", "августе", "сентябре", "октябре", "ноябре", "декабре")
 
 
+def _span_spoken(seconds):
+    """«9 дней 9 часов» / «4 часа 15 минут» / «ноль минут»."""
+    seconds = max(0, int(seconds))
+    days, rem = divmod(seconds, 86400)
+    hours, rem = divmod(rem, 3600)
+    minutes = rem // 60
+    parts = []
+    if days:
+        parts.append(f"{_count_words(days)} {_plural(days, 'день', 'дня', 'дней')}")
+    if hours:
+        parts.append(f"{_count_words(hours)} {_plural(hours, 'час', 'часа', 'часов')}")
+    if minutes or not parts:
+        parts.append(f"{_count_words(minutes)} {_plural(minutes, 'минута', 'минуты', 'минут')}")
+    return " ".join(parts)
+
+
 def _month_shift(year, month, delta):
     total = year * 12 + (month - 1) + delta
     return total // 12, total % 12 + 1
@@ -352,6 +368,20 @@ def match(text: str, timezone: str = "Europe/Moscow") -> IntentResult | None:
         now = datetime.now(ZoneInfo(timezone))
         days = (now.date() - date(now.year, 1, 1)).days
         return IntentResult(f"С начала года прошло {_count_words(days)} {_plural(days, 'день', 'дня', 'дней')}.")
+    span_q = re.fullmatch(
+        r"(?:а |ну )?сколько (?:часов|час|часа|минут|минуты|минута)? ?(?:осталось |еще )?(?:до )?"
+        r"(нового года|конца года|полуночи)", clock_query)
+    if span_q:
+        now = datetime.now(ZoneInfo(timezone))
+        kind = span_q[1]
+        if kind == "полуночи":
+            target = (now + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+            lead = "До полуночи"
+        else:
+            target = now.replace(year=now.year + 1, month=1, day=1, hour=0, minute=0, second=0, microsecond=0)
+            lead = "До Нового года" if kind == "нового года" else "До конца года"
+        seconds = (target - now).total_seconds()
+        return IntentResult(f"{lead} осталось {_span_spoken(seconds)}.")
     city_time = re.fullmatch(
         r"(?:а |ну )?(?:который (?:сейчас )?час|сколько (?:сейчас )?(?:времени|время)|какое (?:сейчас )?время) (?:в|во) (.+)",
         clock_query)

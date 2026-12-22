@@ -377,6 +377,31 @@ class ClockTests(unittest.TestCase):
             self.assertEqual(intents.match("Сколько дней прошло с Нового года?").text,
                              "С начала года прошло триста шестьдесят четыре дня.")
 
+
+    def test_hour_and_minute_countdowns(self):
+        def ask(moment, phrase):
+            with patch("alice_server.intents.datetime") as clock:
+                clock.now.side_effect = lambda tz: moment.astimezone(tz)
+                result = intents.match(phrase)
+            self.assertIsNotNone(result, phrase)
+            return result.text
+
+        moment = datetime(2026, 12, 22, 12, 0, tzinfo=timezone.utc)  # 15:00 MSK
+        self.assertEqual(ask(moment, "Сколько часов осталось до Нового года?"),
+                         "До Нового года осталось девять дней девять часов.")
+        self.assertEqual(ask(moment, "Сколько минут осталось до Нового года?"),
+                         "До Нового года осталось девять дней девять часов.")
+        self.assertEqual(ask(moment, "Сколько часов до конца года?"),
+                         "До конца года осталось девять дней девять часов.")
+        self.assertEqual(ask(moment, "Сколько минут до полуночи?"), "До полуночи осталось девять часов.")
+        evening = datetime(2026, 12, 31, 20, 30, tzinfo=timezone.utc)  # 23:30 MSK
+        self.assertEqual(ask(evening, "Сколько минут осталось до Нового года?"),
+                         "До Нового года осталось тридцать минут.")
+        self.assertEqual(ask(evening, "Сколько минут до полуночи?"), "До полуночи осталось тридцать минут.")
+        after = datetime(2027, 1, 1, 0, 0, tzinfo=timezone.utc)  # 03:00 MSK, уже 1 января
+        self.assertEqual(ask(after, "Сколько часов осталось до Нового года?"),
+                         "До Нового года осталось триста шестьдесят четыре дня двадцать один час.")
+
     def test_city_time_questions_use_city_timezone(self):
         moment = datetime(2026, 12, 7, 15, 12, tzinfo=timezone.utc)
         expected = {
