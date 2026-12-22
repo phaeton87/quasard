@@ -195,6 +195,11 @@ class Timing(unittest.IsolatedAsyncioTestCase):
             self.assertIn("через одну минуту", await self.say(text))
             self.assertFalse(self.store.context("speaker").get("pending"))
         self.assertIn("Ближайший будильник", await self.say("Когда следующий будильник?"))
+        for text in ("Какой будильник у меня стоит?", "Какой у меня будильник?", "Какой следующий будильник?",
+                     "Какой будильник установлен?", "Какой сейчас будильник?"):
+            with self.subTest(text=text):
+                self.assertIn("Ближайший будильник", await self.say(text))
+                self.assertFalse(self.store.context("speaker").get("pending"))
         for text in ("Какое у меня ближайшее напоминание?", "Когда следующее напоминание?",
                      "Сколько осталось до следующего напоминания?"):
             reply = await self.say(text)
