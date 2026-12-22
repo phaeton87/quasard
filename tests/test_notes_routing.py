@@ -127,6 +127,24 @@ class NotesRoutingTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("нет", reply.text.lower())
         self.assertEqual(self.side_effects(), (0, 0, 0))
 
+    async def test_notes_count_and_last_note(self):
+        self.seed("купить билеты")
+        self.seed("позвонить маме")
+        reply = await self.a.handle("d", "сколько у меня заметок?")
+        self.assertIn("2 заметки", reply.text)
+        reply = await self.a.handle("d", "покажи последнюю заметку")
+        self.assertIn("позвонить маме", reply.text)
+        self.assertEqual(self.notes(), ["купить билеты", "позвонить маме"])
+        self.assertEqual(self.side_effects(), (0, 0, 0))
+
+    async def test_notes_count_and_last_note_empty(self):
+        reply = await self.a.handle("d", "сколько у меня заметок?")
+        self.assertEqual(reply.text, "Заметок пока нет.")
+        reply = await self.a.handle("d", "покажи последнюю заметку")
+        self.assertEqual(reply.text, "Заметок пока нет.")
+        self.assertEqual(self.notes(), [])
+        self.assertEqual(self.side_effects(), (0, 0, 0))
+
     async def test_conversation_fallback_writes_nothing(self):
         await self.a.handle("d", "как дела дома")
         self.assertEqual(self.notes(), [])

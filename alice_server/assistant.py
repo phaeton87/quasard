@@ -2345,6 +2345,16 @@ class Assistant:
                                        dialog=dialog, ts=time.time())
                 return Reply("Заметку сохранила. Во сколько напомнить?", True)
             return Reply("Заметка сохранена.")
+        if re.fullmatch(r"сколько(?: (?:сейчас|всего|у меня|у тебя|у нас|есть))* (?:заметок|заметки)", t):
+            n = len(self.store.items(device, "note"))
+            return Reply("Заметок пока нет." if not n else f"У тебя {n} {notes_plural(n)}.")
+        if re.fullmatch(r"(?:покажи|прочитай|прочти|озвучь|открой|зачитай)(?:\s+мне)?\s+"
+                        r"(?:последнюю|крайнюю|самую новую)\s+заметку", t):
+            rows = self.store.items(device, "note")
+            if not rows:
+                return Reply("Заметок пока нет.")
+            row = rows[-1]
+            return Reply("Прочитала: " + row["title"] + (": " + row["value"] if row.get("value") else ""))
         if t in ("что я записывал", "мои идеи") or re.fullmatch(
                 r"(?:мои|прочитай|покажи|какие|что)(?: у меня| мои| в)?(?: есть)?(?: заметки| заметок| заметках)(?: у меня| есть){0,2}", t):
             rows = self.store.items(device, "note")[-10:]
