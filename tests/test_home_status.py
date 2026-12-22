@@ -82,6 +82,15 @@ class HomeStatusTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Позвонить маме", text.text)
         self.assertIn("Вынести мусор", text.text)
 
+    async def test_vacuum_return_questions_report_status(self):
+        fake = SimpleNamespace(AsyncClient=lambda **kw: _FakeClient({"state": "charging", "battery": 100}))
+        with patch("alice_server.assistant.httpx", fake):
+            for phrase in ("Пылесос вернулся?", "Пылесос на базе?", "Пылесос дома?", "Пылесос зарядился?",
+                           "Робот вернулся?", "Пылесос вернулся на базу?"):
+                with self.subTest(phrase=phrase):
+                    reply = await self.a.handle("s", phrase)
+                    self.assertEqual(reply.text, "Пылесос заряжается на базе. Заряд 100 процентов.")
+
     async def test_home_report_survives_dead_devices(self):
         with patch("alice_server.assistant.httpx", SimpleNamespace(AsyncClient=lambda **kw: _BrokenClient())):
             self.lotok._request = AsyncMock(side_effect=RuntimeError("лоток молчит"))
