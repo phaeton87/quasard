@@ -301,6 +301,47 @@ class ClockTests(unittest.TestCase):
                     self.assertIsNotNone(result)
                     self.assertEqual(result.text, answer)
 
+
+    def test_holiday_name_questions(self):
+        def on(moment, phrase):
+            with patch("alice_server.intents.datetime") as clock:
+                clock.now.side_effect = lambda tz: moment.astimezone(tz)
+                result = intents.match(phrase)
+            self.assertIsNotNone(result, phrase)
+            return result.text
+
+        march = datetime(2027, 3, 8, 12, 0, tzinfo=timezone.utc)
+        self.assertEqual(on(march, "Какой сегодня праздник?"), "Сегодня восьмое марта — Международный женский день.")
+        self.assertEqual(on(march, "Сегодня есть праздник?"), "Сегодня восьмое марта — Международный женский день.")
+        self.assertEqual(on(march, "Какой праздник сегодня?"), "Сегодня восьмое марта — Международный женский день.")
+        self.assertEqual(on(datetime(2027, 1, 1, 12, 0, tzinfo=timezone.utc), "Сегодня праздник?"),
+                         "Сегодня первое января — Новый год.")
+        self.assertEqual(on(datetime(2027, 2, 23, 12, 0, tzinfo=timezone.utc), "Какой сегодня праздник?"),
+                         "Сегодня двадцать третье февраля — День защитника Отечества.")
+        self.assertEqual(on(datetime(2026, 12, 22, 12, 0, tzinfo=timezone.utc), "Какой сегодня праздник?"),
+                         "Сегодня праздника нет.")
+        self.assertEqual(on(datetime(2026, 12, 31, 12, 0, tzinfo=timezone.utc), "Сегодня праздник?"),
+                         "Сегодня праздника нет.")
+        self.assertEqual(on(datetime(2027, 3, 7, 12, 0, tzinfo=timezone.utc), "Какой завтра праздник?"),
+                         "Завтра восьмое марта — Международный женский день.")
+        for phrase, answer in (
+                ("Какой праздник 8 марта?", "Восьмого марта — Международный женский день."),
+                ("Что за праздник 8 марта?", "Восьмого марта — Международный женский день."),
+                ("Какой праздник отмечают 8 марта?", "Восьмого марта — Международный женский день."),
+                ("Какой праздник 23 февраля?", "Двадцать третьего февраля — День защитника Отечества."),
+                ("Какой праздник 1 января?", "Первого января — Новый год."),
+                ("Когда День Победы?", "День Победы — девятого мая."),
+                ("Когда День космонавтики?", "День космонавтики — двенадцатого апреля."),
+                ("Когда Рождество?", "Рождество Христово — седьмого января."),
+                ("Когда 8 марта?", "Международный женский день — восьмого марта."),
+                ("Когда День России?", "День России — двенадцатого июня."),
+                ("Когда День народного единства?", "День народного единства — четвёртого ноября.")):
+            with self.subTest(phrase=phrase):
+                self.assertEqual(on(march, phrase), answer)
+        with patch("alice_server.intents.datetime") as clock:
+            clock.now.side_effect = lambda tz: march.astimezone(tz)
+            self.assertIsNone(intents.match("Какой праздник 31 декабря?"))
+
     def test_city_time_questions_use_city_timezone(self):
         moment = datetime(2026, 12, 7, 15, 12, tzinfo=timezone.utc)
         expected = {

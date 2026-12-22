@@ -105,6 +105,34 @@ _HOLIDAYS = {
 }
 
 
+
+# Праздники, о которых умеем отвечать: (месяц, день) → название.
+_HOLIDAY_NAMES = {
+    (1, 1): "Новый год", (1, 7): "Рождество Христово", (2, 14): "День всех влюблённых",
+    (2, 23): "День защитника Отечества", (3, 8): "Международный женский день",
+    (4, 12): "День космонавтики", (5, 1): "Праздник Весны и Труда", (5, 9): "День Победы",
+    (6, 12): "День России", (9, 1): "День знаний", (11, 4): "День народного единства",
+}
+_HOLIDAY_BY_NAME = {name.lower().replace("ё", "е"): md for md, name in _HOLIDAY_NAMES.items()}
+_HOLIDAY_BY_NAME.update({
+    "рождество": (1, 7), "8 марта": (3, 8), "23 февраля": (2, 23), "1 мая": (5, 1), "9 мая": (5, 9),
+    "1 сентября": (9, 1), "12 апреля": (4, 12), "12 июня": (6, 12), "4 ноября": (11, 4),
+    "14 февраля": (2, 14), "1 января": (1, 1),
+})
+
+
+def _day_gen(day):
+    """«восьмое» → «восьмого», «третье» → «третьего»."""
+    w = _day_words(day)
+    if w.endswith("ое"):
+        return w[:-2] + "ого"
+    if w.endswith("ее"):
+        return w[:-2] + "его"
+    if w.endswith("ье"):
+        return w[:-1] + "его"
+    return w
+
+
 def _date_spelled(d):
     """«среда, двадцать третье декабря две тысячи двадцать шестого года»."""
     return f"{_WEEKDAYS_FULL[d.weekday()]}, {_day_words(d.day)} {_MONTHS_GEN[d.month - 1]} {_year_words(d.year)} года."
@@ -275,6 +303,33 @@ def match(text: str, timezone: str = "Europe/Moscow") -> IntentResult | None:
         if actual == today_wd[1]:
             return IntentResult(f"Да, сегодня {actual}.")
         return IntentResult(f"Нет, сегодня {actual}.")
+    hol_today = re.fullmatch(
+        r"(?:а |ну )?(?:какой|какие) (сегодня|сейчас|завтра|послезавтра) (?:праздник|праздники)(?: (?:отмечают|празднуют))?|"
+        r"(?:а |ну )?(?:какой )?праздник (?:отмечают |празднуют )?(сегодня|сейчас|завтра|послезавтра)|"
+        r"(?:а |ну )?(сегодня|сейчас|завтра|послезавтра) (?:есть )?(?:какой-нибудь |какой )?праздник(?: (?:есть|отмечается))?",
+        clock_query)
+    if hol_today:
+        now = datetime.now(ZoneInfo(timezone))
+        when = hol_today[1] or hol_today[2] or hol_today[3]
+        delta = {"сегодня": 0, "сейчас": 0, "завтра": 1, "послезавтра": 2}[when]
+        d = (now + timedelta(days=delta)).date()
+        lead = {"сегодня": "Сегодня", "сейчас": "Сегодня", "завтра": "Завтра", "послезавтра": "Послезавтра"}[when]
+        name = _HOLIDAY_NAMES.get((d.month, d.day))
+        if name:
+            return IntentResult(f"{lead} {_day_words(d.day)} {_MONTHS_GEN[d.month - 1]} — {name}.")
+        return IntentResult(f"{lead} праздника нет.")
+    hol_date = re.fullmatch(r"(?:а |ну )?(?:какой|что за) праздник(?: (?:отмечают|празднуют))? (.+)", clock_query)
+    if hol_date:
+        md = _HOLIDAY_BY_NAME.get(hol_date[1].strip())
+        if md:
+            month, day = md
+            spelled = f"{_day_gen(day)} {_MONTHS_GEN[month - 1]}"
+            return IntentResult(f"{spelled[0].upper()}{spelled[1:]} — {_HOLIDAY_NAMES[md]}.")
+    hol_when = re.fullmatch(r"(?:а |ну )?когда (?:будет |наступает |наступит |отмечают |празднуют )?(.+)", clock_query)
+    if hol_when:
+        md = _HOLIDAY_BY_NAME.get(hol_when[1].strip())
+        if md and md != (1, 1):
+            return IntentResult(f"{_HOLIDAY_NAMES[md]} — {_day_gen(md[1])} {_MONTHS_GEN[md[0] - 1]}.")
     city_time = re.fullmatch(
         r"(?:а |ну )?(?:который (?:сейчас )?час|сколько (?:сейчас )?(?:времени|время)|какое (?:сейчас )?время) (?:в|во) (.+)",
         clock_query)
