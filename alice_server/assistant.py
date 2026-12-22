@@ -1821,18 +1821,21 @@ class Assistant:
             elif weather_city and data:
                 self.store.set_context(device, topic="weather", place=spoken_place(query))
             return Reply(data or "Свежие данные сейчас получить не удалось. Попробуй чуть позже.")
-        from .webtools import _HOROSCOPE_RE, zodiac_sign, horoscope_context
+        from .webtools import _HOROSCOPE_RE, zodiac_sign, horoscope_context, horoscope_future, _HOROSCOPE_FUTURE_NOTE
         if _HOROSCOPE_RE.search(t):
             sign = zodiac_sign(t)
             if sign:
                 self.store.set_context(device)  # сбросить возможный прошлый запрос знака
             else:
-                self.store.set_context(device, pending="horoscope_sign", dialog=dialog, ts=time.time())
+                self.store.set_context(device, pending="horoscope_sign", dialog=dialog, ts=time.time(),
+                                       horoscope_future=horoscope_future(t))
             return None  # диалог сам подставит гороскоп или попросит назвать знак
         if ctx.get("pending") == "horoscope_sign":
             if ctx.get("dialog") == dialog and isinstance(ctx.get("ts"), (int, float)) and 0 <= time.time() - ctx["ts"] < TASK_REPLY_TTL:
                 sign = zodiac_sign(t)
                 horo = await horoscope_context(sign) if sign else None
+                if horo and ctx.get("horoscope_future"):
+                    horo += _HOROSCOPE_FUTURE_NOTE
                 self.store.set_context(device, web_context=horo or "")
             else:
                 self.store.set_context(device)

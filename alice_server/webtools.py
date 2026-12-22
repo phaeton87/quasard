@@ -436,6 +436,15 @@ async def _news(text: str, *, search=False) -> str | None:
 
 
 _HOROSCOPE_RE = re.compile(r"\bгороскоп\w*|\bастропрогноз\w*|\bчто зв[её]зды\b", re.I)
+
+
+def horoscope_future(text: str) -> bool:
+    """«Гороскоп на завтра»: бесплатный API отдаёт только сегодняшний прогноз."""
+    return bool(re.search(r"завтра", text or "", re.I))
+
+
+_HOROSCOPE_FUTURE_NOTE = (" ВАЖНО: пользователь просит гороскоп на завтра, а источник даёт только гороскоп на сегодня — "
+                          "честно скажи, что на завтра гороскоп пока недоступен, и предложи гороскоп на сегодня.")
 # (регулярка в тексте, русское имя, английское имя для API)
 _ZODIAC = (
     (r"овн", "Овен", "aries"),
@@ -750,6 +759,8 @@ async def context_for(text: str) -> str | None:
             if sign:
                 horo = await horoscope_context(sign)
                 if horo:
+                    if horoscope_future(text):
+                        return horo + _HOROSCOPE_FUTURE_NOTE
                     return horo
                 return await _web_search(f"гороскоп для {sign[0]} на сегодня")
             return ("Пользователь просит гороскоп, но не назвал знак зодиака. "

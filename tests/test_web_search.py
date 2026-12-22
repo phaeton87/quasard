@@ -187,6 +187,18 @@ class HoroscopeTests(unittest.IsolatedAsyncioTestCase):
             ctx = await webtools.context_for("гороскоп для тельца")
         self.assertEqual(ctx, "результаты")
 
+    async def test_tomorrow_horoscope_is_honest_about_today_only(self):
+        payload = json.dumps({"data": {"date": "2026-12-09", "sign": "Taurus",
+                                       "horoscope": "Good day for plans."}})
+        with patch.object(webtools, "_cached_fetch", AsyncMock(return_value=payload)):
+            ctx = await webtools.context_for("гороскоп для тельца на завтра")
+        self.assertIn("Good day for plans.", ctx)
+        self.assertIn("на завтра гороскоп пока недоступен", ctx)
+        self.assertIn("только гороскоп на сегодня", ctx)
+        with patch.object(webtools, "_cached_fetch", AsyncMock(return_value=payload)):
+            today = await webtools.context_for("гороскоп для тельца на сегодня")
+        self.assertNotIn("на завтра", today)
+
 
 class HoroscopeFlowTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
@@ -211,3 +223,22 @@ class HoroscopeFlowTests(unittest.IsolatedAsyncioTestCase):
         self.a.store.set_context("s", pending="horoscope_sign")
         self.assertIsNone(await self.a.handle("s", "гороскоп для тельца"))
         self.assertNotIn("pending", self.a.store.context("s"))
+
+    async def test_sign_followup_remembers_tomorrow(self):
+        self.assertIsNone(await self.a.handle("s", "гороскоп на завтра"))
+        self.assertEqual(self.a.store.context("s").get("pending"), "horoscope_sign")
+        self.assertTrue(self.a.store.context("s").get("horoscope_future"))
+        with patch.object(webtools, "horoscope_context", AsyncMock(return_value="ГОРОСКОП-ТЕКСТ")):
+            self.assertIsNone(await self.a.handle("s", "тельца"))
+        web = self.a.store.context("s").get("web_context", "")
+        self.assertIn("ГОРОСКОП-ТЕКСТ", web)
+        self.assertIn("на завтра гороскоп пока недоступен", web)
+
+    async def test_sign_followup_today_stays_plain(self):
+        self.assertIsNone(await self.a.handle("s", "гороскоп на сегодня"))
+        with patch.object(webtools, "horoscope_context", AsyncMock(return_value="ГОРОСКОП-ТЕКСТ")):
+            self.assertIsNone(await self.a.handle("s", "тельца"))
+        web = self.a.store.context("s").get("web_context", "")
+        self.assertIn("ГОРОСКОП-ТЕКСТ", web)
+        self.assertNotIn("на завтра", web)
+
