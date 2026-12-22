@@ -1499,7 +1499,9 @@ class Assistant:
         recurring = bool(re.search(r"\b(?:по|кажд\w+|ежедневно|будням|выходным|расписан\w*)\b", t))
         if recurring or re.search(r"\b(?:уборк\w*|расписани\w*)\b", t):
             target, mode = self.cleaning_target(t) if recurring else (None, "vacuum")
-            listed = bool(re.search(r"\b(?:какие|покажи|прочитай|настроены|назначены|есть ли|список)\b", t))
+            if recurring and not target and re.search(r"\b(?:уборк\w*|убирайся|уберись|пылесось|пропылесось)\b", t):
+                target = "все"
+            listed = bool(re.search(r"\b(?:как(?:ие|ое|ая|ой|ую)|покажи|прочитай|настроены|назначены|есть ли|список|когда|во сколько)\b", t))
             cancelled = bool(re.search(r"\b(?:отмени|отключи|удали|забудь)\b", t))
             if listed and re.search(r"\b(?:уборк\w*|расписани\w*|лоток|лотка)\b", t):
                 return Reply(self.cleaning_list(device))

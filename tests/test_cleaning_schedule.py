@@ -97,6 +97,24 @@ class CleaningScheduleTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Очистка лотка", reply.text)
         self.assertIn("по вторникам", reply.text)
 
+    async def test_cleaning_schedule_without_target_defaults_to_whole_apartment(self):
+        reply = await self.a.handle("d", "включи уборку каждый день в 10 утра")
+        job = self.schedules()[0]
+        self.assertEqual(job["label"], "Уборка всей квартиры")
+        self.assertEqual(json.loads(job["payload"]), {"action": "vacuum_all"})
+        self.assertEqual(len(json.loads(job["recurrence"])["days"]), 7)
+        self.assertIn("каждый день", reply.text)
+        reply = await self.a.handle("d", "убирайся по будням в 11")
+        self.assertIn("по будням", reply.text)
+        self.assertEqual(len(self.schedules()), 2)
+
+    async def test_natural_cleaning_list_questions(self):
+        await self.a.handle("d", "убирай всю квартиру по вторникам в десять утра")
+        for phrase in ("какое расписание уборки", "когда уборка", "во сколько уборка", "какая уборка по расписанию"):
+            with self.subTest(phrase=phrase):
+                reply = await self.a.handle("d", phrase)
+                self.assertIn("Уборка всей квартиры", reply.text)
+
     async def test_cancel_picks_schedule_by_weekday(self):
         await self.a.handle("d", "убирай всю квартиру по вторникам в десять утра")
         await self.a.handle("d", "убирай всю квартиру по субботам в десять утра")
