@@ -3,6 +3,23 @@ from alice_server.torrmon import parse
 
 
 class StationTests(unittest.TestCase):
+    def test_download_commands(self):
+        for phrase, name in (
+            ("Что у меня зависло?", "stuck"),
+            ("Почему не скачивается Институт?", "download-reason"),
+            ("Повтори неудачные загрузки", "retry-downloads"),
+            ("Найди другую раздачу", "replacement"),
+            ("Что нового скачалось сегодня?", "downloaded-today"),
+            ("Сколько места занимают просмотренные фильмы?", "watched-size"),
+            ("Покажи, что можно досмотреть за выходные", "weekend"),
+            ("Когда появится следующая серия?", "studio-date"),
+            ("Скачай следующую серию в той же озвучке", "download-next-same"),
+            ("Убери этот сериал из продолжения просмотра", "hide-resume"),
+        ):
+            with self.subTest(phrase=phrase):
+                self.assertEqual(parse(phrase)[0], name)
+        self.assertEqual(parse("Почему не скачивается Институт?")[1], "институт")
+
     def test_six_shortcuts(self):
         for text, intent, term in [
             ("Скачай последний сезон Клиники", "latest", "Клиника"),
