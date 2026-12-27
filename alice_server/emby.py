@@ -7,6 +7,8 @@ import json
 import logging
 import os
 import re
+
+from .native import core
 import time
 from dataclasses import dataclass
 from datetime import datetime
@@ -172,6 +174,8 @@ class Emby:
         не находит фильм, пока не отсечь «-а» у слова в середине фразы.
         Пробуем только типичные окончания и слова не короче трёх букв основы.
         """
+        if core:
+            return core.title_stems(title)
         words = title.split()
         stems = []
         for index, word in enumerate(words):

@@ -71,6 +71,9 @@ def create_app(cfg: Config) -> HostPrefixMiddleware:
     @app.websocket("/uni.ws")
     async def uni_ws(ws: WebSocket) -> None:
         await ws.accept()
+        if getattr(app.state, "closing", False):
+            await ws.close(code=1012)
+            return
         await UniproxySession(ws, svc).run()
 
     # --- служебное API для отладки

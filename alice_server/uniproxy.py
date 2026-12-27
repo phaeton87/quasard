@@ -42,6 +42,7 @@ from .llm import Dialog
 from .music_zgpd import Music, TrackInfo, say_track
 from .tts import Synthesizer
 from .voice_repairs import local_transcript, media_reply, timer_reply
+from .native import core
 from .voice_intent import interpret_voice, media_cancel, unhandled_device_request
 from .phrases import strip_wake_word
 from .spoken_requests import next_room
@@ -121,6 +122,8 @@ def _speaker_female(pcm: bytes, threshold: float = 165.0) -> bool:
     Тихий шум или неустойчивый тон дают False — тогда остаётся обычный стиль обращений.
     """
     data = pcm.tobytes() if hasattr(pcm, "tobytes") else bytes(pcm)
+    if core:
+        return core.speaker_female(data, threshold)
     if len(data) < 6400:
         return False
     samples = array.array("h")
@@ -320,10 +323,9 @@ class UniproxySession:
         """Отправка сообщения сервера. Внутри всё в JSON-формате 1.56; для прошивок 3.x — в proto."""
         self._log_traffic("out", msg)
         if self.proto:
-            pm = aliceapi.server_to_proto(msg)
-            if pm is None:
+            data = aliceapi.to_station(msg)
+            if data is None:
                 return
-            data = aliceapi.encode_server(pm)
             async with self._send_lock:
                 await self.ws.send_bytes(data)
             return
@@ -467,7 +469,7 @@ class UniproxySession:
                 log.info("Станция говорит protobuf-протоколом (AAPI)")
                 self.proto = True
             try:
-                msg = aliceapi.client_to_json(aliceapi.decode_client(data))
+                msg = aliceapi.from_station(data)
             except Exception:
                 log.exception("Не удалось разобрать AAPI-сообщение")
                 return
@@ -696,27 +698,37 @@ class UniproxySession:
         if req is None:
             return
         action = sc.get("action")
-        if action == STREAM_SPOTTER_END and not req.finalized:
-            if isinstance(req, VoiceRequest):
-                req.discard_preview()
+        reason = sc.get("reason")
+        if core:
+            if action not in (STREAM_SPOTTER_END, STREAM_CLOSE):
+                return
+            decision = core.stream_transition(bool(req.finalized), int(action),
+                                              reason if reason in (REASON_CANCEL, REASON_NO_SPEECH) else None)
+        elif action == STREAM_SPOTTER_END and not req.finalized:
+            decision = "spotter"
+        elif action != STREAM_CLOSE:
+            decision = "ignore"
+        elif req.finalized:
+            decision = "remove"
+        else:
+            decision = {REASON_CANCEL: "cancel", REASON_NO_SPEECH: "no_speech"}.get(reason, "final")
+
+        if decision == "ignore":
+            return
+        if decision in ("spotter", "cancel") and isinstance(req, VoiceRequest):
+            req.discard_preview()
+        if decision == "spotter":
             req.detector.mark_spotter_end()
-        elif action == STREAM_CLOSE:
-            reason = sc.get("reason")
-            if not req.finalized:
-                if reason == REASON_CANCEL:
-                    # станция отменила запрос (нажали кнопку, перебили) — не отвечаем
-                    req.finalized = True
-                    if isinstance(req, VoiceRequest):
-                        req.discard_preview()
-                    log.info("Запрос отменён станцией")
-                elif reason == REASON_NO_SPEECH:
-                    # Локальный детектор станции может не принять тихую речь.
-                    # Уже найденную серверным VAD команду всё равно распознаём.
-                    await self._finalize_voice(req, reason="client_no_speech")
-                else:
-                    # станция сама закончила запись (STOP_RECORDING и т.п.) — распознаём то, что есть
-                    await self._finalize_voice(req, reason=f"client_close:{reason}")
-            self._voice.pop(stream_id, None)
+            return
+        if decision == "cancel":
+            req.finalized = True
+            log.info("Запрос отменён станцией")
+        elif decision == "no_speech":
+            # A quiet command missed on the station can still be recognized locally.
+            await self._finalize_voice(req, reason="client_no_speech")
+        elif decision == "final":
+            await self._finalize_voice(req, reason=f"client_close:{reason}")
+        self._voice.pop(stream_id, None)
 
     async def _finalize_voice(self, req: VoiceRequest, reason: str) -> None:
         if req.finalized:
@@ -1160,8 +1172,11 @@ class UniproxySession:
         # Record before the first await in the actual handler. A replay may
         # arrive while an adapter is still waiting for the device.
         if not hasattr(self, "_command_receipts"):
-            self._command_receipts = deque(maxlen=64)
-        self._command_receipts.extend((self.session_id, key) for key in events if key)
+            self._command_receipts = core.Receipts() if core else deque(maxlen=64)
+        if core:
+            self._command_receipts.remember(self.session_id, [key for key in events if key])
+        else:
+            self._command_receipts.extend((self.session_id, key) for key in events if key)
 
     async def _answer(self, ref: str, request_id: str, seq: int, text: str) -> None:
         assistant = getattr(self.svc, "assistant", None)

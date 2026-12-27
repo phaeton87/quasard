@@ -17,6 +17,7 @@ import httpx
 from . import agenda, maintenance, media_choices, schedule_followup, shopping, timer_controls, todos
 from .assistant_plans import PlanEngine, handle_voice as plans_handle_voice
 from .assistant_store import AssistantStore
+from .native import core
 from .auto_store import AutoStore
 from .assistant_time import duration, interval_from, normal, say_due, say_duration, time_answer, when
 from .emby_commands import DENY_RE, Command, GENRES, request as emby_request, spoken_numbers
@@ -192,6 +193,29 @@ def _timer_name(label):
     return "Таймер" if not name or name.casefold() == "таймер" else "Таймер " + name
 
 
+class _DeliveryPolicy:
+    """Python fallback for the same station delivery rules."""
+    critical_kinds = ("alarm", "timer", "pomodoro")
+
+    def __init__(self, kind, age, attempts, overdue):
+        self.critical = kind in self.critical_kinds
+        self.urgent = self.critical and age > 10
+        self.cooling_down = attempts >= 5 and overdue < 300
+
+    def interrupt(self, previous_kind, same):
+        return self.urgent and not same and previous_kind not in self.critical_kinds
+
+    def decide(self, quiet, online, busy, playing, defers):
+        if not online or self.cooling_down or (quiet and not self.critical) or (busy and not self.urgent):
+            return "wait"
+        if not self.critical and playing and defers < 2:
+            return "defer"
+        return "send"
+
+
+DeliveryPolicy = core.DeliveryPolicy if core else _DeliveryPolicy
+
+
 class Assistant:
     def __init__(self, svc):
         self.svc = svc
@@ -332,19 +356,16 @@ class Assistant:
             started = float(timestamps.get("onSoundPlayerBeginTime", 0)) > 0
         except (ValueError, TypeError):
             started = False
-        token = self.refs.pop((device, ref), None) if started else None
+        token = self.refs.get((device, ref)) if started else None
         if token:
+            delivery = self.store.confirm_delivery(token, device, time.time())
             self.refs = {key: value for key, value in self.refs.items() if value != token}
             self._music_defers.pop(token, None)
-            delivery = self.store.delivery(token, device)
             if delivery:
-                self.store.spoken(token, time.time())
                 if self.delivery_inflight.get(device, (None,))[0] == token:
                     self.delivery_inflight.pop(device, None)
                 log.info("Уведомление озвучено: job=%s", delivery["job_id"])
                 job = self.store.job(delivery["job_id"], device) if delivery["job_id"] else None
-                if job and job["kind"] == "reminder" and job["status"] == "notifying":
-                    self.store.update_job(job["id"], device, status="done")
                 if job and job["kind"] in ("timer", "alarm", "pomodoro", "reminder"):
                     # Один повтор, затем тишина. Само задание остаётся доступным для «отложи».
                     if self.ringing.get(device, (None,))[0] != job["id"]:
@@ -397,44 +418,34 @@ class Assistant:
         for out in self.store.pending(now):
             device = out["device"]
             job = self.store.job(out["job_id"], device) if out["job_id"] else None
-            urgent = bool(job and job["kind"] in ("alarm", "timer", "pomodoro") and now - out["created"] > 10)
+            policy = DeliveryPolicy(job["kind"] if job else "", now - out["created"],
+                                    out["attempts"], now - out["next_try"])
             interrupted_announcement = False
             inflight = self.delivery_inflight.get(device, (None, 0))
             if inflight[1] > now:
                 previous = self.store.delivery(inflight[0], device)
                 old_job = self.store.job(previous["job_id"],device) if previous and previous["job_id"] else None
-                if not urgent or inflight[0] == out["token"] or old_job and old_job["kind"] in ("alarm","timer","pomodoro"):
+                if not policy.interrupt(old_job["kind"] if old_job else "", inflight[0] == out["token"]):
                     continue
                 # Сохраняем прерванное обычное объявление для повтора после срочного сигнала.
                 self.store.defer(inflight[0], now+60)
                 self.refs = {key:value for key,value in self.refs.items() if value != inflight[0]}
                 self.delivery_inflight.pop(device, None)
                 interrupted_announcement = True
-            if self.quiet(device, now) and (not job or job["kind"] not in ("alarm", "timer", "pomodoro")):
-                continue
-            if not self.svc.connections.get(device):
-                continue
-            if out["attempts"] >= 5:
-                # Сохраняем недоставленное сообщение, но не мешаем каждые двадцать секунд.
-                if out["next_try"] > now - 300:
-                    continue
-            # Не перебиваем активную речь пользователя/ответ. Срок в БД уже наступил.
+            sessions = self.svc.connections.get(device) or ()
             busy = any(any(not r.finalized for r in s._voice.values()) or (s._current and not s._current.done())
-                       for s in self.svc.connections[device])
-            if busy and not urgent:
+                       for s in sessions)
+            defers = self._music_defers.get(out["token"], 0)
+            action = policy.decide(bool(self.quiet(device, now)), bool(sessions), busy, self._music_playing(device), defers)
+            if action == "wait":
                 continue
-            # Музыка играет: не обрываем её обычными объявлениями — откладываем на 20 с,
-            # не более двух раз. Таймеры и будильники звучат поверх музыки.
-            time_critical = bool(job and job["kind"] in ("alarm", "timer", "pomodoro"))
-            if not urgent and not time_critical and self._music_playing(device):
-                defers = self._music_defers.get(out["token"], 0)
-                if defers < 2:
-                    self._music_defers[out["token"]] = defers + 1
-                    self.store.defer(out["token"], now + 20)
-                    continue
+            if action == "defer":
+                self._music_defers[out["token"]] = defers + 1
+                self.store.defer(out["token"], now + 20)
+                continue
             self.store.attempted(out["token"], now)
             self.delivery_inflight[device] = (out["token"], now + max(30, min(180, 20 + len(out["text"]) / 10)))
-            self.background_task(("delivery", out["token"]), self.dispatch(out, interrupt=interrupted_announcement or busy and urgent))
+            self.background_task(("delivery", out["token"]), self.dispatch(out, interrupt=interrupted_announcement or busy and policy.urgent))
         for device in self.devices():
             if self.store.household(device)[0] != device:
                 continue

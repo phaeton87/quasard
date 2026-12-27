@@ -9,10 +9,13 @@ import time
 from pathlib import Path
 
 import httpx
+from .native import core
 from .phrases import strip_wake_word
 
 
 def match(text: str) -> bool:
+    if core:
+        return core.lotok(strip_wake_word(text))
     text = " ".join(re.sub(r"[^\w\s]", " ", strip_wake_word(text).lower().replace("ё", "е")).split())
     text = re.sub(r"^алиса\s+", "", text)
     return re.fullmatch(

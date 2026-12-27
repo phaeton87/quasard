@@ -6,6 +6,7 @@ import re
 from dataclasses import dataclass
 
 import httpx
+from .native import core
 from .phrases import strip_wake_word
 
 
@@ -39,7 +40,19 @@ class VacuumCommand:
     reuse_last: bool = False  # Only an omitted destination can refer to an earlier room.
 
 
+_CONTROLS = {
+    "pause": r"(?:останови|приостанови|поставь на паузу|выключи) (?:робот )?пылесос|(?:останови|приостанови|прекрати) уборку|(?:пылесос стоп|стоп пылесос)",
+    "stop": r"(?:отмени|заверши) (?:уборку|задание пылесоса|задание пылесосу)",
+    "resume": r"(?:продолжи|продолжай|возобнови) уборку|(?:продолжи|возобнови) работу пылесоса",
+    "dock": r"(?:отправь|верни) (?:робот )?(?:пылесос|его) (?:на базу|на зарядку)|пылесос (?:на базу|домой)|(?:вернись|езжай) на базу",
+}
+_vacuum = core.Vacuum(ROOM_ALIASES, list(_CONTROLS.items())) if core else None
+
+
 def match(text: str) -> VacuumCommand | None:
+    if _vacuum:
+        result = _vacuum.resolve(strip_wake_word(text))
+        return VacuumCommand(*result) if result else None
     normalized = " ".join(re.sub(r"[^\w\s]", " ", strip_wake_word(text).lower().replace("ё", "е")).split())
     normalized = re.sub(r"^алиса\s+", "", normalized)
     normalized = re.sub(r"^пожалуйста\s+", "", normalized)
@@ -50,13 +63,7 @@ def match(text: str) -> VacuumCommand | None:
         return None
     if "лоток" in normalized or "лотка" in normalized:
         return None
-    controls = {
-        "pause": r"(?:останови|приостанови|поставь на паузу|выключи) (?:робот )?пылесос|(?:останови|приостанови|прекрати) уборку|(?:пылесос стоп|стоп пылесос)",
-        "stop": r"(?:отмени|заверши) (?:уборку|задание пылесоса|задание пылесосу)",
-        "resume": r"(?:продолжи|продолжай|возобнови) уборку|(?:продолжи|возобнови) работу пылесоса",
-        "dock": r"(?:отправь|верни) (?:робот )?(?:пылесос|его) (?:на базу|на зарядку)|пылесос (?:на базу|домой)|(?:вернись|езжай) на базу",
-    }
-    for action, pattern in controls.items():
+    for action, pattern in _CONTROLS.items():
         if re.fullmatch(r"(?:" + pattern + r")(?: пожалуйста)?", normalized):
             return VacuumCommand(None, "vacuum", action)
     found = re.fullmatch(

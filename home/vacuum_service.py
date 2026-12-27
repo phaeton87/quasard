@@ -54,8 +54,10 @@ class Controller:
         if len(devices) != 1:
             raise RuntimeError("Нужно однозначно выбрать Roborock Saros 10R в настройках.")
         self.device = devices[0]
-        await self.refresh_rooms()
-        log.info("Подключён %s; комнаты: %s", self.device.name, self.rooms)
+        # Discovery authenticates and selects one device. A sleeping/offline robot
+        # must not force systemd to tear down and recreate its session every 10 s.
+        # Fetch the map on the first status call and always before a clean.
+        log.info("Выбран пылесос %s", self.device.name)
 
     async def refresh_rooms(self) -> None:
         properties = self.device.v1_properties
@@ -78,7 +80,13 @@ class Controller:
         self.map_id = properties.status.current_map
 
     async def status(self) -> dict:
-        await self.device.v1_properties.status.refresh()
+        async with self.lock:
+            if not self.rooms:
+                await self.refresh_rooms()
+            else:
+                await self.device.v1_properties.status.refresh()
+                if self.device.v1_properties.status.current_map != self.map_id:
+                    await self.refresh_rooms()
         state = self.device.v1_properties.status
         return {
             "name": self.device.name, "model": self.device.product.model,
@@ -141,7 +149,11 @@ app = FastAPI(lifespan=lifespan)
 
 @app.get("/status")
 async def status():
-    return await controller.status()
+    try:
+        return await controller.status()
+    except Exception as exc:
+        log.warning("Нет актуального состояния пылесоса (%s)", type(exc).__name__)
+        raise HTTPException(503, "Пылесос не ответил. Повтори запрос позже.") from exc
 
 
 @app.post("/clean")

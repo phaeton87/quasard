@@ -12,6 +12,8 @@ from dataclasses import dataclass, field
 import av
 import numpy as np
 
+from .native import core
+
 ASR_RATE = 16000
 
 
@@ -245,3 +247,10 @@ def frame_stream(stream_id: int, payload: bytes) -> bytes:
 
 def parse_stream_frame(data: bytes) -> tuple[int, bytes]:
     return struct.unpack(">I", data[:4])[0], data[4:]
+
+
+if core:
+    OggDemuxer = core.OggDemuxer
+    frame_stream = core.frame_stream
+    parse_stream_frame = core.parse_stream_frame
+    split_ogg_pages = core.split_ogg_pages

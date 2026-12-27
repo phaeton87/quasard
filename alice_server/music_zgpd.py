@@ -18,6 +18,7 @@ import os
 import httpx
 
 from .music import CB_PREFIX, GET_NEXT, Session, TrackInfo  # noqa: F401
+from .native import core
 from .protocol import client_action
 
 log = logging.getLogger("music.zgpd")
@@ -52,6 +53,8 @@ def _norm(s: str) -> str:
 
 
 def _score(q: str, name: str) -> int:
+    if core:
+        return core.music_score(q or "", name or "")
     q, n = _norm(q), _norm(name)
     if not q or not n:
         return 0

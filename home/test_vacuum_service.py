@@ -1,6 +1,6 @@
 import unittest
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 from vacuum_service import CleanRequest, Controller
 
@@ -24,6 +24,32 @@ class VacuumTests(unittest.IsolatedAsyncioTestCase):
         controller = Controller()
         controller.device = SimpleNamespace(v1_properties=properties)
         return controller, properties
+
+    async def test_unavailable_robot_recovers_without_restart_or_action(self):
+        import vacuum_service as service
+
+        controller, props = self.controller()
+        device = controller.device
+        device.product = SimpleNamespace(model=service.MODEL)
+        device.name = "test"
+        device.is_local_connected = True
+        props.status.battery = 100
+        props.status.state_name = "idle"
+        props.status.refresh.side_effect = [TimeoutError(), None]
+        manager = SimpleNamespace(get_devices=AsyncMock(return_value=[device]), close=AsyncMock())
+        with patch.object(service, "controller", controller), patch.object(service, "ACCOUNT") as account, \
+                patch.object(service, "create_device_manager", AsyncMock(return_value=manager)), \
+                patch.object(service, "UserParams"), patch.object(service, "UserData"):
+            account.read_text.return_value = '{"username":"test","user_data":{}}'
+            async with service.lifespan(None):
+                props.status.refresh.assert_not_called()
+                with self.assertRaises(service.HTTPException) as err:
+                    await service.status()
+                self.assertEqual(err.exception.status_code, 503)
+                self.assertEqual((await service.status())["rooms"]["кухня"], 2)
+                props.rooms.clean_segments.assert_not_called()
+                props.status.set_cleaning_mode.assert_not_called()
+            manager.close.assert_awaited_once()
 
     async def test_room_ids_come_from_device_map(self):
         controller, properties = self.controller()

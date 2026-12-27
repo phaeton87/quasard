@@ -10,6 +10,9 @@
 from __future__ import annotations
 
 import base64
+import json
+
+from .native import core
 from functools import lru_cache
 from pathlib import Path
 
@@ -34,25 +37,47 @@ def _classes():
 
 
 def decode_client(frame: bytes) -> dict:
+    if core:
+        return json.loads(core.decode(frame, True))
     _, client_cls = _classes()
     msg = client_cls.FromString(frame[len(MAGIC):])
     return json_format.MessageToDict(msg, preserving_proto_field_name=True)
 
 
 def encode_server(msg: dict) -> bytes:
+    if core:
+        return core.encode(json.dumps(msg, ensure_ascii=False), False)
     server_cls, _ = _classes()
     return MAGIC + json_format.ParseDict(msg, server_cls(), ignore_unknown_fields=True).SerializeToString()
 
 
 # для имитатора станции (tools/station_sim.py --proto)
 def encode_client(msg: dict) -> bytes:
+    if core:
+        return core.encode(json.dumps(msg, ensure_ascii=False), True)
     _, client_cls = _classes()
     return MAGIC + json_format.ParseDict(msg, client_cls(), ignore_unknown_fields=True).SerializeToString()
 
 
 def decode_server(frame: bytes) -> dict:
+    if core:
+        return json.loads(core.decode(frame, False))
     server_cls, _ = _classes()
     return json_format.MessageToDict(server_cls.FromString(frame[len(MAGIC):]), preserving_proto_field_name=True)
+
+
+def from_station(frame: bytes) -> dict | None:
+    if core:
+        msg = core.from_station(frame)
+        return json.loads(msg) if msg is not None else None
+    return client_to_json(decode_client(frame))
+
+
+def to_station(msg: dict) -> bytes | None:
+    if core:
+        return core.to_station(json.dumps(msg, ensure_ascii=False))
+    event = server_to_proto(msg)
+    return encode_server(event) if event is not None else None
 
 
 # ------------------------------------------------------------------ proto -> JSON (входящие)
@@ -90,6 +115,10 @@ def client_to_json(m: dict) -> dict | None:
     }
     ns, name = names.get(kind, ("Proto", kind or "Unknown"))
     payload: dict = {"proto": body}
+    if kind == "RequestStat":
+        timestamps = body.get("Timestamps") or {}
+        payload["timestamps"] = {"onSoundPlayerBeginTime": timestamps.get("OnSoundPlayerBeginTime", "")}
+        payload["refMessageId"] = body.get("RequestMessageId") or header["refMessageId"]
     if kind in ("VoiceInput", "TextInput"):
         rh = body.get("Header", {})
         event = (body.get("Request") or {}).get("Event") or {}

@@ -43,7 +43,9 @@ safe_names = {".gitignore", "requirements.txt", "home/requirements.txt",
 
 
 def mirrorable(p):
-    return p.suffix in allowed_suffix or str(p) in safe_names
+    rust = str(p) in {"Cargo.toml", "Cargo.lock"} or (
+        p.parts[0] == "rust" and (p.suffix == ".rs" or p.name == "Cargo.toml"))
+    return rust or p.suffix in allowed_suffix or str(p) in safe_names
 
 
 source = Path(sys.argv[1])
@@ -51,6 +53,10 @@ tracked = [Path(os.fsdecode(f)) for f in Path(sys.argv[2]).read_bytes().split(b"
 required = {Path("alice_server/static/panel_app.js"), Path("alice_server/assistant_panel.py"),
             Path("alice_server/intents.py"), Path("alice_server/assistant.py"),
             Path("alice_server/uniproxy.py"), Path("wake_listener.py")}
+if (source / "rust").is_dir():
+    required.update({Path("Cargo.toml"), Path("Cargo.lock")})
+    required.update(p.relative_to(source) for p in (source / "rust").rglob("*")
+                    if (p.name == "Cargo.toml" or p.suffix == ".rs") and p.is_file())
 for folder in ("alice_server", "tests", "tools", "home"):
     required.update(p.relative_to(source) for p in (source / folder).rglob("*")
                     if p.suffix in {".py", ".js", ".sh"} and p.is_file())

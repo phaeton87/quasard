@@ -10,6 +10,7 @@ from fastapi import HTTPException
 from fastapi.responses import StreamingResponse
 
 from .memory import lexical_score
+from .native import core
 
 
 def schema(db):
@@ -88,7 +89,7 @@ class Transfer:
     def __init__(self, hub, key, session, topic, stamp, temporary):
         self.hub, self.key, self.session = hub, key, session
         self.topic, self.stamp, self.temporary = topic, stamp, temporary
-        self.frames = []
+        self.frames = core.ChatFrames() if core else []
         self.signal = asyncio.Event()
         self.subscribers = 0
         self.expiry = self.task = None
@@ -108,9 +109,12 @@ class Transfer:
     async def emit(self, event):
         if self.closed:
             raise asyncio.CancelledError
-        if len(self.frames) >= 32768 and event["type"] == "delta":
-            raise ValueError("Ответ слишком длинный")
-        self.frames.append(dict(event, seq=len(self.frames) + 1))
+        if core:
+            self.frames.append(json.dumps(event, ensure_ascii=False))
+        else:
+            if len(self.frames) >= 32768 and event["type"] == "delta":
+                raise ValueError("Ответ слишком длинный")
+            self.frames.append(dict(event, seq=len(self.frames) + 1))
         self.signal.set()
 
     async def produce(self, callback):
@@ -136,10 +140,15 @@ class Transfer:
         try:
             while not self.closed:
                 if after < len(self.frames):
-                    event = self.frames[after]
+                    if core:
+                        delta, data = self.frames.read(after)
+                    else:
+                        event = self.frames[after]
+                        delta = event["type"] == "delta"
+                        data = (json.dumps(event, ensure_ascii=False) + "\n").encode()
                     after += 1
-                    yield (json.dumps(event, ensure_ascii=False) + "\n").encode()
-                    if event["type"] != "delta":
+                    yield data
+                    if not delta:
                         break
                 elif self.task.done():
                     break

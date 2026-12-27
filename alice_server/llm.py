@@ -24,6 +24,7 @@ from zoneinfo import ZoneInfo
 import httpx
 
 from .config import ROOT, LlmCfg
+from .native import core
 from . import qwen_warmup
 
 log = logging.getLogger("llm")
@@ -135,6 +136,11 @@ class SentenceSplitter:
     def flush(self) -> list[str]:
         rest, self.buf = self.buf.strip(), ""
         return [rest] if rest else []
+
+
+if core:
+    SentenceSplitter = core.SentenceSplitter
+    clean_for_speech = core.clean_for_speech
 
 
 class Dialog:

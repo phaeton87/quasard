@@ -18,6 +18,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, Response
 
 from .config import Config
+from .native import core
 from .store import Store
 
 log = logging.getLogger("http")
@@ -41,11 +42,17 @@ class HostPrefixMiddleware:
         if scope["type"] in ("http", "websocket"):
             path: str = scope.get("path", "")
             host = dict(scope.get("headers") or []).get(b"host", b"").decode().split(":")[0]
-            parts = path.split("/", 2)
-            if len(parts) > 1 and "." in parts[1] and parts[1].endswith((".net", ".ru", ".com")):
-                host = parts[1]
+            normalized = None
+            if core:
+                host, normalized = core.host_path(host, path)
+            else:
+                parts = path.split("/", 2)
+                if len(parts) > 1 and "." in parts[1] and parts[1].endswith((".net", ".ru", ".com")):
+                    host = parts[1]
+                    normalized = "/" + (parts[2] if len(parts) > 2 else "")
+            if normalized is not None:
                 scope = dict(scope)
-                scope["path"] = "/" + (parts[2] if len(parts) > 2 else "")
+                scope["path"] = normalized
                 scope["raw_path"] = scope["path"].encode()
             scope["alice_host"] = host
         await self.app(scope, receive, send)

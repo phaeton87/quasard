@@ -1,6 +1,7 @@
 """Надёжность доставки и диагностики: музыка vs объявления, проба модели,
 зависшие сигналы, битое расписание, тихая речь после конца фразы."""
 import asyncio
+import sqlite3
 import tempfile
 import time
 import unittest
@@ -144,6 +145,42 @@ class StoreRecoveryTests(unittest.TestCase):
         self.assertEqual(self.store.job(fresh, "s")["status"], "ringing")
         row = self.store.db.execute("SELECT status FROM outbox WHERE token=?", (token,)).fetchone()
         self.assertEqual(row["status"], "dismissed")
+
+    def test_due_batch_rolls_back_on_render_error(self):
+        ids = [self.store.add_job("s", "reminder", label, 10) for label in ("first", "second")]
+        rendered = []
+
+        def render(job, now):
+            rendered.append(job["id"])
+            if len(rendered) == 2:
+                raise RuntimeError("render")
+            return job["label"]
+
+        with self.assertRaisesRegex(RuntimeError, "render"):
+            self.store.fire_due(11, "UTC", render)
+        self.assertEqual(self.store.pending(11), [])
+        self.assertEqual([self.store.job(i, "s")["status"] for i in ids], ["active", "active"])
+        self.store.fire_due(11, "UTC", lambda j, _: j["label"])
+        self.assertEqual({d["job_id"] for d in self.store.pending(11)}, set(ids))
+
+    def test_receipt_atomic_and_device_scoped(self):
+        jid = self.store.add_job("s", "reminder", "text", 10)
+        self.store.fire_due(11, "UTC", lambda j, _: j["label"])
+        token = self.store.pending(11)[0]["token"]
+        self.store.attempted(token, 11)
+        self.assertIsNone(self.store.confirm_delivery(token, "other", 12))
+        db = self.store.db
+        db.execute("""CREATE TRIGGER abort_reminder BEFORE UPDATE OF status ON jobs
+                      WHEN NEW.status='done' BEGIN SELECT RAISE(ABORT,'simulated write error'); END""")
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.store.confirm_delivery(token, "s", 12)
+        self.assertEqual(self.store.delivery(token, "s")["status"], "sent")
+        self.assertEqual(self.store.job(jid, "s")["status"], "notifying")
+        db.execute("DROP TRIGGER abort_reminder")
+        self.assertEqual(self.store.confirm_delivery(token, "s", 13)["job_id"], jid)
+        self.assertEqual(self.store.job(jid, "s")["status"], "done")
+        self.assertIsNone(self.store.confirm_delivery(token, "s", 14))
+        self.assertEqual(db.execute("SELECT spoken FROM outbox WHERE token=?", (token,)).fetchone()[0], 13)
 
     def test_invalid_recurrence_does_not_break_fire_due(self):
         now = time.time()

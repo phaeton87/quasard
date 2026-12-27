@@ -1,0 +1,15 @@
+[package]
+name = "kolonka-proxy"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio", "query"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots", "stream", "json"] }
+tokio = { version = "1", features = ["fs", "macros", "rt-multi-thread", "net", "io-util", "signal", "sync", "time"] }
+tokio-util = { version = "0.7", features = ["io"] }
+tempfile = "3"
+httpdate = "1"
+async-stream = "0.3"
+serde.workspace = true

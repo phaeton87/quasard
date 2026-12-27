@@ -5,6 +5,8 @@ import time
 from pathlib import Path
 import httpx
 
+from .native import core
+
 SOCKET = "/run/torrmon-tv/emby.sock"
 
 HELP = (
@@ -50,10 +52,17 @@ _VERSION_COMMANDS = {
 }
 
 
+_commands = core.Commands(list(_VERSION_COMMANDS.items())) if core else None
+
+
 def _cinema(text):
-    for intent, pattern in _VERSION_COMMANDS.items():
-        if m := re.fullmatch(pattern, text):
-            return intent, m[1] if m.groups() else ""
+    if _commands:
+        if match := _commands.lookup(text):
+            return match
+    else:
+        for intent, pattern in _VERSION_COMMANDS.items():
+            if m := re.fullmatch(pattern, text):
+                return intent, m[1] if m.groups() else ""
     if re.fullmatch(r"какие (?:еще )?озвучки (?:есть|доступны) (?:у|для) этой серии", text):
         return "episode-audio", ""
     if m := re.fullmatch(r"(?:включи|поставь) эту серию (?:в (?:озвучке )?|с озвучкой )([а-яa-z0-9 .-]{1,45})", text):

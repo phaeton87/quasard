@@ -31,3 +31,8 @@ home/*-account.json
 station_ed25519
 logs/
 tts_bench/
+
+# Rust build products
+/target/
+/kolonka_native.so
+/bin/kolonka-proxy

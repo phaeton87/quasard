@@ -6,6 +6,7 @@
 """
 import re
 
+from .native import core
 from .assistant_time import interval_from
 
 # Порядок важен: «помой всю квартиру» должно разбираться раньше «убери всю квартиру».
@@ -63,6 +64,25 @@ FILLER_RE = re.compile(r"^(?:пожалуйста|давай|давай же|н�
 SPLIT_RE = re.compile(r"[,;\n]+|\s+и\s+|\s+потом\s+|\s+затем\s+|\s+после\s+этого\s+")
 
 
+_rules = core.ScenarioRules([r[2] for r in RULES], NEGATION_RE.pattern, QUIET_RE.pattern,
+                            ROOM_RE.pattern, AMBIGUOUS_RE.pattern) if core else None
+
+
+def _classify(body):
+    if _rules:
+        return _rules.classify(body)
+    if NEGATION_RE.search(body.strip(" .,:;-—")):
+        return "negation", None, False
+    for i, (_, _, patterns) in enumerate(RULES):
+        if any(re.search(p, body) for p in patterns):
+            return "ok", i, bool(QUIET_RE.search(body))
+    if ROOM_RE.search(body):
+        return "room", None, False
+    if AMBIGUOUS_RE.search(body):
+        return "ambiguous", None, False
+    return "unknown", None, False
+
+
 def normal(text: str) -> str:
     text = text.lower().replace("ё", "е")
     text = re.sub(r"[!?«»\";]", " ", text)
@@ -78,18 +98,19 @@ def classify(clause: str) -> dict:
     if not sec:
         sec, body = 0, clause
     sec = int(sec)
-    if NEGATION_RE.search(body):
+    status, index, quiet = _classify(body)
+    if status == "negation":
         return {"text": clause, "status": "negation", "action": None, "label": "", "delay_s": sec,
                 "note": "Шаг с отрицанием: не исполняется и не сохраняется. Убери его или опиши действие без «не»."}
-    for action, label, patterns in RULES:
-        if any(re.search(p, body) for p in patterns):
-            note = QUIET_NOTE if action == "music_on" and QUIET_RE.search(body) else ""
-            return {"text": clause, "status": "ok", "action": action, "label": label,
-                    "delay_s": sec, "note": note}
-    if ROOM_RE.search(body):
+    if status == "ok":
+        action, label, _ = RULES[index]
+        note = QUIET_NOTE if action == "music_on" and quiet else ""
+        return {"text": clause, "status": "ok", "action": action, "label": label,
+                "delay_s": sec, "note": note}
+    if status == "room":
         return {"text": clause, "status": "unknown", "action": None, "label": "", "delay_s": sec,
                 "note": "Уборка отдельной комнаты в сценарии не поддерживается: убери шаг или убери всю квартиру."}
-    if AMBIGUOUS_RE.search(body):
+    if status == "ambiguous":
         return {"text": clause, "status": "ambiguous", "action": None, "label": "", "delay_s": sec,
                 "note": "Непонятно, какое устройство или действие: назови цель точно (телевизор, музыка, пылесос, лоток)."}
     return {"text": clause, "status": "unknown", "action": None, "label": "", "delay_s": sec,

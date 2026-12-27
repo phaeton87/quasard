@@ -45,11 +45,11 @@ DISK_PATHS = ["/opt/kolonka", "/srv/backups"]
 DISK_LIMIT_PCT = 90.0
 # Службы-«oneshot по дизайну» (пока не работают — это штатно, не DOWN).
 SERVICE_DOWN_EXCLUDE = {"kolonka-liveness.service"}
-# Модули, правка которых ТРЕБУЕТ рестарта bridge (импортируются при старте uvicorn):
+# Модули, правка которых ТРЕБУЕТ рестарта bridge (импортируются при старте моста):
 # панельная route()/паритет intents + handle/conversation + реальный процесс, web-static
 # НЕ входит — раздаётся с диска на каждый запрос и не требует рестарта процесса.
 def _bridge_files():
-    """Все .py модули пакета (импортируются при старте uvicorn); web-static не входит - раздаётся по запросу."""
+    """Все .py модули пакета (импортируются при старте моста); web-static не входит - раздаётся по запросу."""
     return sorted(str(p.relative_to(ROOT)) for p in (ROOT / "alice_server").rglob("*.py"))
 
 
@@ -116,7 +116,11 @@ def inventories_diverge(prod_paths, valid_paths):
 
 def mirrorable_path(p):
     s = str(p)
-    return (Path(s).suffix in {".py", ".js", ".html", ".svg", ".png", ".webp", ".md", ".java", ".sh",
+    path = Path(s)
+    if s in ("Cargo.toml", "Cargo.lock") or (s.startswith("rust/") and
+            (path.suffix == ".rs" or path.name == "Cargo.toml")):
+        return True
+    return (path.suffix in {".py", ".js", ".html", ".svg", ".png", ".webp", ".md", ".java", ".sh",
                                ".ps1", ".service", ".timer", ".desc", ".onnx", ".css"}
             or s in {".gitignore", "requirements.txt", "home/requirements.txt",
                      "tests/spoken_examples.txt", "config.example.toml", "ruff.toml",
@@ -191,6 +195,30 @@ def enter_epoch_for(unit: str) -> float:
     if abs(precise - base) <= 1.5:
         return precise
     return base
+
+
+def rust_artifact_matches(pid, unit, root=ROOT, proc=Path("/proc")):
+    """Compare actual executable / mapped shared object to the installed inode."""
+    if not pid or not pid.isdigit() or pid == "0":
+        return False
+    try:
+        if unit == "kolonka-proxy.service":
+            binary = root / "bin/kolonka-proxy"
+            return not binary.is_symlink() and (proc / pid / "exe").samefile(binary)
+        if unit == "kolonka-bridge.service":
+            library = root / "kolonka_native.so"
+            if library.is_symlink():
+                return False
+            st = library.stat()
+            for row in (proc / pid / "maps").read_text().splitlines():
+                fields = row.split(maxsplit=5)
+                if len(fields) == 6 and fields[5] == str(library):
+                    major, minor = fields[3].split(":")
+                    return (int(fields[4]) == st.st_ino
+                            and os.makedev(int(major, 16), int(minor, 16)) == st.st_dev)
+    except (OSError, ValueError):
+        return False
+    return False
 
 
 def script_from_pid(pid):
@@ -496,6 +524,14 @@ def main():
         pid = svc_field(u, "MainPID")
         script, mt = script_from_pid(pid)
         verdict = "n/a"
+        if state == "active" and u in {"kolonka-bridge.service", "kolonka-proxy.service"}:
+            unit_file = ROOT / "tools" / "units" / u
+            if unit_file.is_file() and "Environment=KOLONKA_ENGINE=rust" in unit_file.read_text().splitlines():
+                if rust_artifact_matches(pid, u):
+                    verdict = "rust=loaded"
+                else:
+                    verdict = "STALE(rust-artifact)"
+                    stale.append(u)
         if state == "active" and script:
             if fresh(mt, enter_epoch):
                 verdict = "fresh"
@@ -529,7 +565,7 @@ def main():
                         all_fresh, worst = False, rel
                         stale.append(u)
             verdict = "fresh" if all_fresh else "STALE(" + worst + ")"
-        rows.append(f"{u:24} {state:8} enter={enter[:16]:16} script=(uvicorn module) "
+        rows.append(f"{u:24} {state:8} enter={enter[:16]:16} script=(alice_server module) "
                     f"mtime=bridge-files {verdict}")
         # Restarting a healthy bridge cannot bring an unplugged speaker back.
         if state == "active":

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Synthetic local conversation under contention. No station, live history or cloud calls."""
 import argparse
+import hashlib
 import asyncio
 import os
 import re
@@ -74,6 +75,7 @@ async def probe_commands(cfg, tmp):
     tts = Synthesizer(cfg.tts, Path(tmp))
     timings = {"baseline": [], "early": []}
     hits = 0
+    inputs = hashlib.sha256()
 
     async def replay(pages, detector):
         session = UniproxySession.__new__(UniproxySession)
@@ -95,8 +97,12 @@ async def probe_commands(cfg, tmp):
             enc = OggOpusStreamEncoder()
             data = enc.silence(.3)
             if phrase == correction:
-                data += enc.add(*await tts.synth_pcm("Выключи телевизор.")) + enc.silence(.48)
-            data += enc.add(*await tts.synth_pcm(phrase)) + enc.silence(1.7) + enc.close()
+                pcm, rate = await tts.synth_pcm("Выключи телевизор.")
+                inputs.update(pcm.tobytes())
+                data += enc.add(pcm, rate) + enc.silence(.48)
+            pcm, rate = await tts.synth_pcm(phrase)
+            inputs.update(pcm.tobytes())
+            data += enc.add(pcm, rate) + enc.silence(1.7) + enc.close()
             pages = split_ogg_pages(data, max_chunk=1)
             texts = []
             for name, detector in (modes if index % 2 == 0 else modes[::-1]):
@@ -119,6 +125,12 @@ async def probe_commands(cfg, tmp):
         for mode, times in timings.items():
             print(f"{mode} median_asr_wait={statistics.median(times)}ms")
         print(f"full_clip={hits}/{len(cases)}")
+        print("input_pcm_sha256", inputs.hexdigest())
+        rollup = Path("/proc/self/smaps_rollup")
+        if rollup.exists():
+            for line in rollup.read_text().splitlines():
+                if line.startswith(("Pss:", "SwapPss:")):
+                    print(" ".join(line.split()))
         return int(not hits)
     finally:
         if tts._client:

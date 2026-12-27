@@ -4,6 +4,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
+from .native import core
 from .phrases import normal, strip_wake_word
 from .spoken_time import media_move
 
@@ -50,7 +51,12 @@ for _value, _stem in ((11, "одиннадцат"), (11, "одинадцат"), 
     _NUMBERS.update({_stem + ending: _value for ending in ("ый", "ую", "ая", "ого", "ой")})
 
 
+_numbers = core.Numbers(_NUMBERS) if core else None
+
+
 def single_number(words: str) -> int | None:
+    if _numbers:
+        return _numbers.single(words)
     if re.fullmatch(r"[0-9]{1,3}", words):
         return int(words)
     # A spoken number may have hundreds and tens before its last word.
@@ -86,6 +92,8 @@ def ambiguous_selector(text: str) -> bool:
 
 
 def spoken_numbers(text: str) -> str:
+    if _numbers:
+        return _numbers.spoken(text)
     out, value, thousands = [], None, 0
     for word in text.split() + [""]:
         if word in _NUMBERS:

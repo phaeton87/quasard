@@ -25,6 +25,7 @@ import numpy as np
 
 from .audio import ASR_RATE
 from .config import AsrCfg
+from .native import core
 from .quiet_speech import QuietSpeech, continuous_tone
 
 log = logging.getLogger("asr")
@@ -92,6 +93,7 @@ class EndpointDetector:
     def __init__(self, cfg: AsrCfg) -> None:
         self.cfg = cfg
         self._silero = _get_silero()
+        self._endpoint = core.Endpoint() if core else None
         self._flags: list[bool] = []  # речь/не речь по окнам
         self._win = _SileroVad.WINDOW
         self._audio = np.zeros(0, dtype=np.float32)  # всё полученное аудио
@@ -122,7 +124,12 @@ class EndpointDetector:
             rms = np.sqrt(np.mean(w * w, axis=1) + 1e-12)
             flags = (20 * np.log10(rms) > self.cfg.vad_energy_db).tolist()
         self._done += n * self._win
+        if self._endpoint is not None:
+            skip = max(0, self._start_window - len(self._flags))
+            self.speech_started = self._endpoint.feed(flags, skip)
         self._flags.extend(flags)
+        if self._endpoint is not None:
+            return
         # речь считается начавшейся после ~100 мс подряд (не считая фразы активации)
         if not self.speech_started:
             run = 0
@@ -138,6 +145,8 @@ class EndpointDetector:
     def mark_spotter_end(self) -> None:
         """Станция прислала streamcontrol action=2: до этого шёл 2-секундный буфер с «Алиса»."""
         self._start_window = -(-len(self._audio) // self._win) + self.SPOTTER_TAIL
+        if core:
+            self._endpoint = core.Endpoint()
         self.speech_started = False
         self._realigned = False
         self._quiet = QuietSpeech(self._silero, self.cfg.vad_threshold) if self._silero else None
@@ -154,6 +163,8 @@ class EndpointDetector:
         if not self.speech_started:
             return None
         hints = self._quiet.hints if self._quiet else ()
+        if core:
+            return core.last_voice(self._flags, self._start_window, hints)
         for index in range(len(self._flags) - 1, self._start_window - 1, -1):
             if self._flags[index] or (hints and hints[index - self._start_window]):
                 return index
@@ -176,6 +187,9 @@ class EndpointDetector:
 
     def is_end(self) -> bool:
         ms_per = self._win * 1000 / ASR_RATE
+        if self._endpoint is not None:
+            return self._endpoint.finished(self.duration_ms, self.cfg.max_utterance_ms,
+                                           self.cfg.no_speech_timeout_ms, int(self.cfg.vad_silence_ms / ms_per))
         if self.duration_ms >= self.cfg.max_utterance_ms:
             return True
         if not self.speech_started:
@@ -239,6 +253,14 @@ class EndpointDetector:
             return pcm
         # At low volume, the first confident vowel can follow an entire
         # short word («не»). Keep its lead-in and soft syllables in pauses.
+        if core:
+            hints = self._quiet.hints if self._quiet and self.has_speech() else ()
+            ranges = core.speech_ranges(self._flags, self._start_window, hints,
+                                        self._windows(pad_ms), self._windows(max_gap_ms), self._win, len(pcm))
+            if ranges == [(0, len(pcm))]:
+                # The preview must never share a mutable buffer with the decoder.
+                return pcm.copy()
+            return np.concatenate([pcm[a:b] for a, b in ranges])
         flags = np.array(self._flags, dtype=bool)
         if not flags.any():
             return pcm

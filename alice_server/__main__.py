@@ -5,10 +5,12 @@ import argparse
 import asyncio
 import logging
 import logging.handlers
+import os
 
 import uvicorn
 
 from .app import create_app
+from .native import ENGINE
 from .config import load_config
 
 
@@ -17,6 +19,12 @@ async def _serve(cfg) -> None:
     servers = []
     s = cfg.server
     cert, key = cfg.resolve(s.certfile), cfg.resolve(s.keyfile)
+    transport = os.getenv("KOLONKA_HTTP", "granian" if ENGINE == "rust" else "uvicorn")
+    if transport == "granian":
+        from .transport import serve
+        return await serve(app, s, cert, key)
+    if transport != "uvicorn":
+        raise SystemExit("KOLONKA_HTTP must be granian or uvicorn")
     common = dict(app=app, host=s.host, log_level=s.log_level.lower(), ws_ping_interval=None, ws_max_size=16 * 1024 * 1024,
                   proxy_headers=False, timeout_graceful_shutdown=10)
     if s.https_port:

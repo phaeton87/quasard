@@ -11,6 +11,8 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+from .native import core
+
 log = logging.getLogger("store")
 
 
@@ -269,6 +271,9 @@ class AssistantStore:
 
     def set_timers_paused(self, device, expected, now, *, paused, exclude_id=None):
         """Freeze each countdown independently, or restore its own saved interval."""
+        if core:
+            changes = core.timer_changes(expected, now, "pause" if paused else "resume", exclude_id=exclude_id)
+            return self._commit_timers(device, expected, changes)
         changes = []
         for job in expected:
             if job["id"] == exclude_id:
@@ -277,12 +282,13 @@ class AssistantStore:
                 changes.append((job, dict(status="paused", remaining=job["due"] - now)))
             elif not paused and job["status"] == "paused" and job["remaining"] > 0:
                 changes.append((job, dict(status="active", due=now + job["remaining"])))
-        if not changes:
-            return 0
-        return len(changes) if self._apply_timer_changes(device, expected, changes) else None
+        return self._commit_timers(device, expected, changes)
 
     def shift_timers(self, device, expected, now, delta, *, status="", exclude_id=None):
         """One relative adjustment. Reject the whole request if any timer would expire."""
+        if core:
+            changes = core.timer_changes(expected, now, "shift", delta, status, exclude_id)
+            return self._commit_timers(device, expected, changes)
         changes = []
         for job in expected:
             # Filter the writes, never the snapshot checked under BEGIN IMMEDIATE.
@@ -300,6 +306,9 @@ class AssistantStore:
             if job["status"] == "active":
                 values["due"] = job["due"] + delta
             changes.append((job, values))
+        return self._commit_timers(device, expected, changes)
+
+    def _commit_timers(self, device, expected, changes):
         if not changes:
             return 0
         return len(changes) if self._apply_timer_changes(device, expected, changes) else None
@@ -356,6 +365,8 @@ class AssistantStore:
     def fire_due(self, now, tz, render):
         """При рестарте одно оповещение о пропущенном сроке, без пачки старых повторов."""
         with self.db:
+            if core:
+                return core.fire_due(self, now, tz, render, next_due, secrets.token_urlsafe)
             for row in self.db.execute("SELECT * FROM jobs WHERE status='active' AND due<=?", (now,)).fetchall():
                 job = dict(row)
                 if job["kind"] in ("action", "condition", "briefing", "evening", "weekly"):
@@ -383,6 +394,8 @@ class AssistantStore:
                     self.db.execute("UPDATE jobs SET status=? WHERE id=?", (status, job["id"]))
 
     def pending(self, now):
+        if core:
+            return core.pending(self.db, now)
         return [dict(r) for r in self.db.execute("""SELECT o.* FROM outbox o LEFT JOIN jobs j ON j.id=o.job_id
             WHERE o.status IN ('pending','sent') AND o.next_try<=?
             ORDER BY CASE WHEN j.kind IN ('timer','alarm','pomodoro') THEN 0 ELSE 1 END,o.created LIMIT 20""", (now,))]
@@ -396,10 +409,33 @@ class AssistantStore:
         return dict(row) if row else None
 
     def attempted(self, token, now):
+        if core:
+            with self.db:
+                return core.mark_attempt(self.db, token, now)
         row = self.db.execute("SELECT length(text) FROM outbox WHERE token=?", (token,)).fetchone()
         delay = max(30, min(180, 20 + (row[0] / 10 if row else 0)))
         with self.db:
             self.db.execute("UPDATE outbox SET status='sent',attempts=attempts+1,next_try=? WHERE token=? AND status IN ('pending','sent')", (now + delay, token))
+
+    def confirm_delivery(self, token, device, now):
+        """Commit the playback receipt and any reminder completion together."""
+        with self.db:
+            if core:
+                return core.confirm_delivery(self, token, device, now)
+            changed = self.db.execute("UPDATE outbox SET status='spoken',spoken=? WHERE token=? "
+                                      "AND device=? AND status IN ('pending','sent')", (now, token, device))
+            if not changed.rowcount:
+                return None
+            delivery = dict(self.db.execute("SELECT * FROM outbox WHERE token=? AND device=?",
+                                            (token, device)).fetchone())
+            if delivery["job_id"]:
+                job = self.job(delivery["job_id"], device)
+                if job and job["kind"] == "reminder" and job["status"] == "notifying":
+                    self.db.execute("UPDATE jobs SET status='done' WHERE id=? AND device=? AND status='notifying'",
+                                    (job["id"], job["device"]))
+                    self.db.execute("UPDATE outbox SET status='cancelled' WHERE job_id=? AND status IN ('pending','sent')",
+                                    (job["id"],))
+            return delivery
 
     def spoken(self, token, now):
         with self.db:

@@ -5,6 +5,7 @@ import re
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
+from .native import core
 from .emby_commands import spoken_numbers
 from .intents import _number, _plural, _day_words
 
@@ -20,6 +21,9 @@ _CLOCK_ZERO = re.compile(r"\b(в|на) (" + "|".join(re.escape(w) for w in sorte
 MONTHS = "января февраля марта апреля мая июня июля августа сентября октября ноября декабря".split()
 WEEKDAYS = (r"понедельник(?:ам)?", r"вторник(?:ам)?", r"сред[ау]|средам", r"четверг(?:ам)?", r"пятниц[ау]|пятницам", r"суббот[ау]|субботам", r"воскресенье|воскресеньям")
 
+
+
+_calendar = core.Calendar(MONTHS, WEEKDAYS) if core else None
 
 
 def normal(text):
@@ -121,6 +125,8 @@ def duration(text):
     if ambiguous_duration(text):
         return None
     n = _duration_words(text)
+    if core:
+        return core.duration(n)
     if re.search(r"\bминус \d|[-−]\s*\d", n):
         return None
     n = re.sub(r"(?<!\w)(?:минуту|час|секунду|день)(?!\w)", lambda m: m[0] if re.search(r"\d\s*$", n[:m.start()]) else "1 " + m[0], n)
@@ -136,6 +142,8 @@ def interval_from(text):
     if ambiguous_duration(text):
         return None, normal(text)
     n = _duration_words(text)
+    if core:
+        return core.interval(n)
     pattern = r"\b(?:через|на)\s+((?:(?:\d+(?:[.,]\d+)?\s*)?" + UNITS + r"\b(?:\s+и\s+|\s+)?)+)"
     m = re.search(pattern, n)
     return (duration(m[1]), n[:m.start()] + " " + n[m.end():]) if m else (None, n)
@@ -165,6 +173,13 @@ def when(text, now=None, tz="Europe/Moscow"):
             if seconds:
                 rest = DURATION.sub("", n)
                 return now.timestamp() + seconds, {}, normal(rest)
+    if _calendar:
+        target, days, rest = _calendar.parse(n, (now.year, now.month, now.day), (now.hour, now.minute))
+        recurrence = {"days": days} if days else {}
+        if not target:
+            return None, recurrence, normal(rest)
+        y, month, day, hour, minute = target
+        return datetime(y, month, day, hour, minute, tzinfo=now.tzinfo).timestamp(), recurrence, normal(rest)
     recurrence = {}
     if re.search(r"\b(?:по будням|каждый будний день)\b", n):
         recurrence = {"days": [0, 1, 2, 3, 4]}

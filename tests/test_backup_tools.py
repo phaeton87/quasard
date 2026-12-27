@@ -62,6 +62,11 @@ class BackupTools(unittest.TestCase):
         subprocess.check_call(["git", "-C", str(prod), "add", "."])
         subprocess.check_call(["git", "-C", str(prod), "-c", "user.name=Test", "-c", "user.email=test@localhost", "commit", "-qm", "fixture"])
         original = git("rev-parse", "HEAD")
+        (prod / "rust/core/src").mkdir(parents=True)
+        rust = ["Cargo.toml", "Cargo.lock", "rust/core/Cargo.toml", "rust/core/src/lib.rs"]
+        for rel in rust:
+            (prod / rel).write_text("tracked")
+        subprocess.check_call(["git", "-C", str(prod), "add", *rust])
         (prod / asset).write_text("two")
         script = (TOOLS / "sync_validation.sh").read_text()
         script = script.replace("PROD=/opt/kolonka", f"PROD={prod}")
@@ -80,6 +85,8 @@ class BackupTools(unittest.TestCase):
         result = run(script)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual((valid / asset).read_text(), "two")
+        for rel in rust:
+            self.assertEqual((valid / rel).read_text(), "tracked")
         self.assertNotEqual(git("rev-parse", "HEAD"), original)
         self.assertEqual(git("status", "--porcelain"), "")
         (prod / asset).unlink()

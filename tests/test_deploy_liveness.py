@@ -1,4 +1,5 @@
 """Только фиктивные git-репозитории в tmpfs и чистую логику fresh(). Не трогает /opt и systemd."""
+import os
 import subprocess
 import sqlite3
 import json
@@ -135,6 +136,31 @@ class ValidationInventoryMath(unittest.TestCase):
                                                    {"alice_server/app.py", "tools/ghost.sh"})
         self.assertTrue(div)
         self.assertIn("tools/ghost.sh", sample)
+
+    def test_rust_inventory_excludes_local_config_and_binary(self):
+        for path in ("Cargo.toml", "Cargo.lock", "rust/core/Cargo.toml", "rust/proxy/src/main.rs"):
+            self.assertTrue(self.mod.mirrorable_path(path))
+        for path in ("rust/dev.toml", "config.toml", "kolonka_native.so", "bin/kolonka-proxy"):
+            self.assertFalse(self.mod.mirrorable_path(path))
+
+    def test_rust_replaced_executable_and_mapping_are_stale(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "bin").mkdir()
+            (root / "12").mkdir()
+            exe = root / "bin/kolonka-proxy"
+            exe.write_bytes(b"old")
+            (root / "12/exe").hardlink_to(exe)
+            so = root / "kolonka_native.so"
+            so.write_bytes(b"old")
+            st = so.stat()
+            dev = f"{os.major(st.st_dev):x}:{os.minor(st.st_dev):x}"
+            (root / "12/maps").write_text(f"1-2 r-xp 0000 {dev} {st.st_ino} {so}\n")
+            for unit, path in (("kolonka-proxy.service", exe), ("kolonka-bridge.service", so)):
+                self.assertTrue(self.mod.rust_artifact_matches("12", unit, root, root))
+                (root / "new").write_bytes(b"new")
+                (root / "new").replace(path)
+                self.assertFalse(self.mod.rust_artifact_matches("12", unit, root, root))
 
     def test_inventories_filter_mirrorable_skips_toml_ghost(self):
         div_prod, _ = self.mod.inventories_diverge(

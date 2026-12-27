@@ -28,6 +28,12 @@ class ScenarioParseTests(unittest.TestCase):
         self.assertEqual(steps[0]["status"], "negation")
         self.assertIsNone(steps[0]["action"])
 
+    def test_delay_does_not_hide_negation(self):
+        for raw in ("через 10 минут не выключай телевизор", "через десять минут не выключай телевизор",
+                    "не выключай телевизор через 10 минут"):
+            step, = sp.parse(raw)
+            self.assertEqual((step["status"], step["action"], step["delay_s"]), ("negation", None, 600))
+
     def test_pronoun_step_is_ambiguous(self):
         steps = sp.parse("потом сделай потише там")
         self.assertEqual(steps[0]["status"], "ambiguous")

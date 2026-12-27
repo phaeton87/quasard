@@ -1,6 +1,7 @@
 # PyTorch с CUDA ставится отдельно (для RTX 50xx нужен cu128+):
 #   uv pip install torch torchaudio --index-url https://download.pytorch.org/whl/cu128
 fastapi>=0.100,<1          # API-сервер панели и /assistant
+granian==2.8.10           # Rust HTTP/1, TLS и WebSocket в режиме KOLONKA_ENGINE=rust
 uvicorn[standard]>=0.30,<1 # ASGI-сервер (uvloop стандарт)
 websockets>=11,<15         # websocket uniproxy
 httpx>=0.27,<1             # Emby/ЗГПД/ТВ/календарь HTTP-клиент
