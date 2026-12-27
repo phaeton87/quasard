@@ -46,4 +46,5 @@ tts_bench/
 /bin/kolonka-vacuum
 /bin/kolonka-liveness
 /bin/kolonka-bridge
+/bin/kolonka-vad
 /rust/core/target/
