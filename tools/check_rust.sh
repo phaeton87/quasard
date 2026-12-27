@@ -8,7 +8,7 @@ case "$(pwd -P)" in
 esac
 py="${PYO3_PYTHON:-/opt/kolonka/.venv/bin/python}"
 export PYTHONDONTWRITEBYTECODE=1
-export PYTHONPATH="$PWD/target/release${PYTHONPATH:+:$PYTHONPATH}"
+export PYTHONPATH="$PWD/target/release:$PWD${PYTHONPATH:+:$PYTHONPATH}"
 if [[ -d .cache/browsers ]]; then
     export PLAYWRIGHT_BROWSERS_PATH="${PLAYWRIGHT_BROWSERS_PATH:-$PWD/.cache/browsers}"
 fi
@@ -24,6 +24,7 @@ unshare -mn -- bash -euc '
     mount -t tmpfs -o size=384m,mode=0700 tmpfs "$TMPDIR"
     ip link set lo up
     export KOLONKA_ENGINE=rust
+    (cd home && /opt/kolonka/.venv-iot/bin/python -B -m unittest test_vacuum_service)
     "$1" tools/test_transport_contract.py
     "$1" tools/test_proxy_contract.py
     "$1" -m pytest -p no:cacheprovider -q tests

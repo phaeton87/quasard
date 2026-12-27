@@ -1,3 +1,4 @@
+# CPython signatures, imports and data for rust/language/src/scenario_parse.rs.
 """Разбор свободной фразы сценария на типизированные шаги.
 
 Чистая функция: ничего не исполняет и не сохраняет. Шаг считается понятным только
@@ -5,121 +6,29 @@
 неоднозначное устройство и неизвестная цель помечаются явно и в сохранение не идут.
 """
 import re
-
 from .native import core
-from .assistant_time import interval_from
-
-# Порядок важен: «помой всю квартиру» должно разбираться раньше «убери всю квартиру».
-RULES = [
-    ("tv_off", "Выключить телевизор", [
-        r"(?:выключ|отключ|погас|убери)\w*\s+(?:наш\s+|наше\s+)?телевизор",
-        r"телевизор\s+(?:выключ|отключ|погас)",
-    ]),
-    ("tv_on", "Включить телевизор и Emby", [
-        r"(?:включ|запусти|подними)\w*\s+(?:наш\s+)?телевизор",
-        r"телевизор\s+(?:включ|запусти)",
-        r"(?:включ|запусти)\w*\s+emby",
-    ]),
-    ("music_off", "Пауза музыки", [
-        r"(?:поставь|останов|приостанов|выключ)\w*\s+музык\w*",
-        r"музык\w*\s+(?:на паузу|останов|приостанов|выключ)",
-        r"(?:останов|приостанов)\w*\s+плейлист",
-    ]),
-    ("music_on", "Включить музыку", [
-        r"(?:включи|запусти|вруби)\w*\s+(?:мою\s+|нам\s+)?(?:музыку|музычку|музыка|волну)",
-        r"(?:музыку|музычку|музыка|волну)\s+(?:включи|запусти|вруби)",
-        r"(?:поставь|вруби|начни|запусти|включи)\w*\s+(?:тих\w+|негромк\w+|спокойн\w+|фонов\w+|легк\w+|романтичн\w+)\s+музык\w*",
-    ]),
-    ("vacuum_dock", "Пылесос на базу", [
-        r"(?:отправ|верни|постав|посад)\w*\s+(?:робот\s+|робота\s+)?пылесос\w*\s+(?:на базу|на зарядку|домой|заряжаться)",
-        r"пылесос\w*\s+(?:на базу|домой)",
-    ]),
-    ("vacuum_mop_all", "Помыть всю квартиру", [
-        r"(?:помой|помыть|вымой|помоем)\w*\s+всю\s+квартиру",
-        r"всю\s+квартиру\s+(?:помой|помыть|мопом|влажной уборкой)",
-    ]),
-    ("vacuum_all", "Убрать всю квартиру", [
-        r"(?:убери|пропылесось|очисти|пропылесось)\w*\s+всю\s+квартиру",
-        r"всю\s+квартиру\s+(?:убери|пропылесось|очисти)",
-    ]),
-    ("lotok_clean", "Очистить лоток", [
-        r"(?:очисти|убери|почисти|помой)\w*\s+лоток",
-        r"лоток\s+(?:очисти|убери|почисти|помой)",
-    ]),
-    ("lotok_flatten", "Разровнять наполнитель", [
-        r"разровня\w*\s+наполнитель",
-        r"наполнитель\s+разровня\w*",
-    ]),
-]
-
-# Комнаты в сценариях пока не поддерживаются: шаг помечается как неизвестный явно.
-ROOM_RE = re.compile(r"\b(?:коридор|кухн\w*|кабинет|прихож\w*|гостин\w*|спальн\w*|зал|ванн\w*)\b")
-
-NEGATION_RE = re.compile(r"^(?:не|без|лучше не|не надо)\b|\bне\s+(?:нужно|надо|стоит|буду)\b")
-QUIET_RE = re.compile(r"\b(?:тих\w+|негромк\w+|спокойн\w+|фонов\w+|легк\w+|романтичн\w+)\b")
-QUIET_NOTE = "Громкость в сценариях не настраивается — включу музыку как есть."
-AMBIGUOUS_RE = re.compile(r"\b(?:его|её|ей|их|там|тут|это|оно|ему|себе)\b|потише|погромче|громче|тише")
-
-FILLER_RE = re.compile(r"^(?:пожалуйста|давай|давай же|нужно|чтобы|можно|эй)\s+")
-SPLIT_RE = re.compile(r"[,;\n]+|\s+и\s+|\s+потом\s+|\s+затем\s+|\s+после\s+этого\s+")
-
-
-_rules = core.ScenarioRules([r[2] for r in RULES], NEGATION_RE.pattern, QUIET_RE.pattern,
-                            ROOM_RE.pattern, AMBIGUOUS_RE.pattern) if core else None
-
+from .assistant_time import interval_from  # noqa: F401 - exported to Rust
+import kolonka_native as _rust
+from kolonka_async import iterate as _rust_iter  # noqa: F401 - exported to Rust
+RULES = [('tv_off', 'Выключить телевизор', ['(?:выключ|отключ|погас|убери)\\w*\\s+(?:наш\\s+|наше\\s+)?телевизор', 'телевизор\\s+(?:выключ|отключ|погас)']), ('tv_on', 'Включить телевизор и Emby', ['(?:включ|запусти|подними)\\w*\\s+(?:наш\\s+)?телевизор', 'телевизор\\s+(?:включ|запусти)', '(?:включ|запусти)\\w*\\s+emby']), ('music_off', 'Пауза музыки', ['(?:поставь|останов|приостанов|выключ)\\w*\\s+музык\\w*', 'музык\\w*\\s+(?:на паузу|останов|приостанов|выключ)', '(?:останов|приостанов)\\w*\\s+плейлист']), ('music_on', 'Включить музыку', ['(?:включи|запусти|вруби)\\w*\\s+(?:мою\\s+|нам\\s+)?(?:музыку|музычку|музыка|волну)', '(?:музыку|музычку|музыка|волну)\\s+(?:включи|запусти|вруби)', '(?:поставь|вруби|начни|запусти|включи)\\w*\\s+(?:тих\\w+|негромк\\w+|спокойн\\w+|фонов\\w+|легк\\w+|романтичн\\w+)\\s+музык\\w*']), ('vacuum_dock', 'Пылесос на базу', ['(?:отправ|верни|постав|посад)\\w*\\s+(?:робот\\s+|робота\\s+)?пылесос\\w*\\s+(?:на базу|на зарядку|домой|заряжаться)', 'пылесос\\w*\\s+(?:на базу|домой)']), ('vacuum_mop_all', 'Помыть всю квартиру', ['(?:помой|помыть|вымой|помоем)\\w*\\s+всю\\s+квартиру', 'всю\\s+квартиру\\s+(?:помой|помыть|мопом|влажной уборкой)']), ('vacuum_all', 'Убрать всю квартиру', ['(?:убери|пропылесось|очисти|пропылесось)\\w*\\s+всю\\s+квартиру', 'всю\\s+квартиру\\s+(?:убери|пропылесось|очисти)']), ('lotok_clean', 'Очистить лоток', ['(?:очисти|убери|почисти|помой)\\w*\\s+лоток', 'лоток\\s+(?:очисти|убери|почисти|помой)']), ('lotok_flatten', 'Разровнять наполнитель', ['разровня\\w*\\s+наполнитель', 'наполнитель\\s+разровня\\w*'])]
+ROOM_RE = re.compile('\\b(?:коридор|кухн\\w*|кабинет|прихож\\w*|гостин\\w*|спальн\\w*|зал|ванн\\w*)\\b')
+NEGATION_RE = re.compile('^(?:не|без|лучше не|не надо)\\b|\\bне\\s+(?:нужно|надо|стоит|буду)\\b')
+QUIET_RE = re.compile('\\b(?:тих\\w+|негромк\\w+|спокойн\\w+|фонов\\w+|легк\\w+|романтичн\\w+)\\b')
+QUIET_NOTE = 'Громкость в сценариях не настраивается — включу музыку как есть.'
+AMBIGUOUS_RE = re.compile('\\b(?:его|её|ей|их|там|тут|это|оно|ему|себе)\\b|потише|погромче|громче|тише')
+FILLER_RE = re.compile('^(?:пожалуйста|давай|давай же|нужно|чтобы|можно|эй)\\s+')
+SPLIT_RE = re.compile('[,;\\n]+|\\s+и\\s+|\\s+потом\\s+|\\s+затем\\s+|\\s+после\\s+этого\\s+')
+_rules = core.ScenarioRules([r[2] for r in RULES], NEGATION_RE.pattern, QUIET_RE.pattern, ROOM_RE.pattern, AMBIGUOUS_RE.pattern) if core else None
 
 def _classify(body):
-    if _rules:
-        return _rules.classify(body)
-    if NEGATION_RE.search(body.strip(" .,:;-—")):
-        return "negation", None, False
-    for i, (_, _, patterns) in enumerate(RULES):
-        if any(re.search(p, body) for p in patterns):
-            return "ok", i, bool(QUIET_RE.search(body))
-    if ROOM_RE.search(body):
-        return "room", None, False
-    if AMBIGUOUS_RE.search(body):
-        return "ambiguous", None, False
-    return "unknown", None, False
-
+    return _rust.run('scenario_parse._classify', globals(), locals())
 
 def normal(text: str) -> str:
-    text = text.lower().replace("ё", "е")
-    text = re.sub(r"[!?«»\";]", " ", text)
-    return " ".join(text.split())
-
+    return _rust.run('scenario_parse.normal', globals(), locals())
 
 def classify(clause: str) -> dict:
-    clause = FILLER_RE.sub("", clause).strip(" .,:;-—")
-    if not clause:
-        return {"text": clause, "status": "unknown", "action": None, "label": "", "delay_s": 0,
-                "note": "Пустой шаг."}
-    sec, body = interval_from(clause)
-    if not sec:
-        sec, body = 0, clause
-    sec = int(sec)
-    status, index, quiet = _classify(body)
-    if status == "negation":
-        return {"text": clause, "status": "negation", "action": None, "label": "", "delay_s": sec,
-                "note": "Шаг с отрицанием: не исполняется и не сохраняется. Убери его или опиши действие без «не»."}
-    if status == "ok":
-        action, label, _ = RULES[index]
-        note = QUIET_NOTE if action == "music_on" and quiet else ""
-        return {"text": clause, "status": "ok", "action": action, "label": label,
-                "delay_s": sec, "note": note}
-    if status == "room":
-        return {"text": clause, "status": "unknown", "action": None, "label": "", "delay_s": sec,
-                "note": "Уборка отдельной комнаты в сценарии не поддерживается: убери шаг или убери всю квартиру."}
-    if status == "ambiguous":
-        return {"text": clause, "status": "ambiguous", "action": None, "label": "", "delay_s": sec,
-                "note": "Непонятно, какое устройство или действие: назови цель точно (телевизор, музыка, пылесос, лоток)."}
-    return {"text": clause, "status": "unknown", "action": None, "label": "", "delay_s": sec,
-            "note": "Шаг не распознан: сценарий понимает телевизор, музыку, пылесос и лоток. Назови действие точно."}
-
+    return _rust.run('scenario_parse.classify', globals(), locals())
 
 def parse(text: str) -> list[dict]:
     """Свободная фраза → шаги в порядке упоминания. Ничего не исполняет и не пишет."""
-    normalized = normal(text or "")
-    if not normalized:
-        return []
-    return [classify(clause) for clause in SPLIT_RE.split(normalized) if clause.strip()]
+    return _rust.run('scenario_parse.parse', globals(), locals())

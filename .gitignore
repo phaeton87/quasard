@@ -36,3 +36,4 @@ tts_bench/
 /target/
 /kolonka_native.so
 /bin/kolonka-proxy
+/bin/kolonka-cli

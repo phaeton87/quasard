@@ -6,6 +6,7 @@ Wants=network-online.target
 [Service]
 Type=simple
 WorkingDirectory=/opt/kolonka
+Environment=KOLONKA_ENGINE=rust
 Environment=PYTHONUNBUFFERED=1
 Environment=SILERO_SPEAKER=kseniya
 Environment=SILERO_MODEL=v5_6_ru

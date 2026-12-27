@@ -1,197 +1,97 @@
+# CPython signatures, imports and data for rust/bridge/src/vacuum_service.rs.
 """Roborock на localhost:9086, в отдельном окружении от голосового моста."""
 from __future__ import annotations
-
-import asyncio
-import json
+import asyncio  # noqa: F401 - exported to Rust
+import json  # noqa: F401 - exported to Rust
 import logging
 import os
-import re
+import re  # noqa: F401 - exported to Rust
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Literal
-
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException  # noqa: F401 - exported to Rust
 from pydantic import BaseModel
-from roborock.data.containers import UserData
-from roborock.devices.device_manager import UserParams, create_device_manager
-
-log = logging.getLogger("kolonka.vacuum")
-ACCOUNT = Path(os.environ.get("ROBOROCK_ACCOUNT", "/opt/kolonka/home/roborock-account.json"))
-MODEL = "roborock.vacuum.a144"
-ALIASES = {
-    "коридор": "коридор", "кабинет": "кабинет", "прихожая": "прихожая",
-    "прихожую": "прихожая", "кухня": "кухня", "кухню": "кухня",
-    "спальня": "спальня", "спальню": "спальня", "гостиная": "гостиная", "гостиную": "гостиная",
-}
-
+from roborock.data.containers import UserData  # noqa: F401 - exported to Rust
+from roborock.devices.device_manager import UserParams, create_device_manager  # noqa: F401 - exported to Rust
+import kolonka_native as _rust
+from kolonka_async import wait as _rust_wait
+log = logging.getLogger('kolonka.vacuum')
+ACCOUNT = Path(os.environ.get('ROBOROCK_ACCOUNT', '/opt/kolonka/home/roborock-account.json'))
+MODEL = 'roborock.vacuum.a144'
+ALIASES = {'коридор': 'коридор', 'кабинет': 'кабинет', 'прихожая': 'прихожая', 'прихожую': 'прихожая', 'кухня': 'кухня', 'кухню': 'кухня', 'спальня': 'спальня', 'спальню': 'спальня', 'гостиная': 'гостиная', 'гостиную': 'гостиная'}
 
 def room_name(name: str) -> str | None:
-    normalized = re.sub(r"\d+$", "", name.strip().lower().replace("ё", "е")).strip()
-    return ALIASES.get(normalized)
-
+    return _rust.run('vacuum_service.room_name', globals(), locals())
 
 class CleanRequest(BaseModel):
-    room: Literal["коридор", "кабинет", "прихожая", "кухня", "спальня", "гостиная", "все"]
-    mode: Literal["vacuum", "mop"]
-
+    room: Literal['коридор', 'кабинет', 'прихожая', 'кухня', 'спальня', 'гостиная', 'все']
+    mode: Literal['vacuum', 'mop']
 
 class Controller:
+
     def __init__(self) -> None:
-        self.manager = None
-        self.device = None
-        self.rooms: dict[str, int] = {}
-        self.map_id = None
-        self.lock = asyncio.Lock()
+        return _rust.run('vacuum_service.Controller___init__', globals(), locals())
 
     async def connect(self) -> None:
-        cfg = json.loads(ACCOUNT.read_text())
-        self.manager = await create_device_manager(UserParams(
-            username=cfg["username"], user_data=UserData.from_dict(cfg["user_data"]),
-            base_url=cfg.get("base_url"),
-        ))
-        devices = [d for d in await self.manager.get_devices()
-                   if d.product.model == MODEL and (not cfg.get("duid") or d.duid == cfg["duid"])]
-        if len(devices) != 1:
-            raise RuntimeError("Нужно однозначно выбрать Roborock Saros 10R в настройках.")
-        self.device = devices[0]
-        # Discovery authenticates and selects one device. A sleeping/offline robot
-        # must not force systemd to tear down and recreate its session every 10 s.
-        # Fetch the map on the first status call and always before a clean.
-        log.info("Выбран пылесос %s", self.device.name)
+        return await _rust_wait(_rust.run('vacuum_service.Controller_connect', globals(), locals()))
 
     async def refresh_rooms(self) -> None:
-        properties = self.device.v1_properties
-        # Статус и комнаты идут адаптивным RPC: сначала локальная сеть, затем облако.
-        # Список карт в python-roborock доступен только через облачный MQTT. Не зовём
-        # его здесь: зависшая облачная сессия давала 503, хотя пылесос доступен локально.
-        await properties.status.refresh()
-        await properties.rooms.refresh()
-        mapped = {}
-        for room in properties.rooms.rooms:
-            name = room_name(room.raw_name or "")
-            if name is None:
-                continue
-            if name in mapped:
-                raise ValueError(f"На карте несколько комнат с именем «{name}».")
-            mapped[name] = room.segment_id
-        if not mapped:
-            raise ValueError("Пылесос пока не отдал карту комнат. Повтори команду после завершения подготовки.")
-        self.rooms = mapped
-        self.map_id = properties.status.current_map
+        return await _rust_wait(_rust.run('vacuum_service.Controller_refresh_rooms', globals(), locals()))
 
     async def status(self) -> dict:
-        async with self.lock:
-            if not self.rooms:
-                await self.refresh_rooms()
-            else:
-                await self.device.v1_properties.status.refresh()
-                if self.device.v1_properties.status.current_map != self.map_id:
-                    await self.refresh_rooms()
-        state = self.device.v1_properties.status
-        return {
-            "name": self.device.name, "model": self.device.product.model,
-            "local": self.device.is_local_connected, "battery": state.battery,
-            "state": state.state_name, "mode": state.current_cleaning_mode_name,
-            "map": self.map_id, "rooms": self.rooms,
-        }
+        return await _rust_wait(_rust.run('vacuum_service.Controller_status', globals(), locals()))
 
     async def clean(self, request: CleanRequest) -> dict:
-        async with self.lock:
-            # Карта и имена читаются с устройства. Не используем угаданные номера
-            # сегментов и не подменяем неизвестную комнату уборкой всей квартиры.
-            await self.refresh_rooms()
-            segment = self.rooms.get(request.room)
-            if segment is None and request.room != "все":
-                raise ValueError(f"Комната «{request.room}» не найдена на текущей карте пылесоса.")
-            properties = self.device.v1_properties
-            await properties.status.set_cleaning_mode(request.mode)
-            await properties.status.refresh()
-            if properties.status.current_cleaning_mode_name != request.mode:
-                raise ValueError("Пылесос не подтвердил выбранный режим уборки. Уборка не запущена.")
-            if request.room == "все":
-                await properties.command.send("app_start")
-            else:
-                await properties.rooms.clean_segments([segment])
-            log.info("Уборка: комната=%s segment=%s режим=%s", request.room, segment, request.mode)
-            return {"status": "ok", "room": request.room, "segment_id": segment,
-                    "map": self.map_id, "mode": request.mode}
+        return await _rust_wait(_rust.run('vacuum_service.Controller_clean', globals(), locals()))
 
     async def close(self) -> None:
-        if self.manager is not None:
-            await self.manager.close()
+        return await _rust_wait(_rust.run('vacuum_service.Controller_close', globals(), locals()))
 
     async def control(self, action: str) -> dict:
-        command = {"pause": "app_pause", "stop": "app_stop", "resume": "app_start", "dock": "app_charge"}[action]
-        async with self.lock:
-            if action == "resume":
-                await self.device.v1_properties.status.refresh()
-                if self.device.v1_properties.status.state_name != "paused":
-                    raise ValueError("У пылесоса нет приостановленной уборки. Назови комнату для новой уборки.")
-            await self.device.v1_properties.command.send(command)
-            log.info("Управление пылесосом: %s", command)
-        return {"status": "ok", "action": action}
-
-
+        return await _rust_wait(_rust.run('vacuum_service.Controller_control', globals(), locals()))
 controller = Controller()
-
 
 @asynccontextmanager
 async def lifespan(app):
-    try:
-        await controller.connect()
-        yield
-    finally:
-        await controller.close()
-
-
+    _job = _rust.run('vacuum_service.lifespan', globals(), locals())
+    _value = _failure = None
+    while True:
+        _kind, _item = _job.step(_value, _failure)
+        if not _kind:
+            return
+        _failure = None
+        try:
+            if _kind == 1:
+                _value = await _item
+            else:
+                _value = (yield _item)
+        except BaseException as _error:
+            _value, _failure = (None, _error)
 app = FastAPI(lifespan=lifespan)
 
-
-@app.get("/status")
+@app.get('/status')
 async def status():
-    try:
-        return await controller.status()
-    except Exception as exc:
-        log.warning("Нет актуального состояния пылесоса (%s)", type(exc).__name__)
-        raise HTTPException(503, "Пылесос не ответил. Повтори запрос позже.") from exc
+    return await _rust_wait(_rust.run('vacuum_service.status', globals(), locals()))
 
-
-@app.post("/clean")
+@app.post('/clean')
 async def clean(request: CleanRequest):
-    try:
-        return await controller.clean(request)
-    except ValueError as exc:
-        raise HTTPException(409, str(exc)) from exc
-    except Exception as exc:
-        log.exception("Ошибка команды уборки")
-        raise HTTPException(503, "Пылесос не ответил. Уборку подтвердить не удалось.") from exc
+    return await _rust_wait(_rust.run('vacuum_service.clean', globals(), locals()))
 
-
-@app.post("/pause")
+@app.post('/pause')
 async def pause():
-    return await control("pause")
-
+    return await _rust_wait(_rust.run('vacuum_service.pause', globals(), locals()))
 
 async def control(action: str):
-    try:
-        return await controller.control(action)
-    except ValueError as exc:
-        raise HTTPException(409, str(exc)) from exc
-    except Exception as exc:
-        log.exception("Ошибка управления пылесосом: %s", action)
-        raise HTTPException(503, "Пылесос не подтвердил команду. Попробуй ещё раз.") from exc
+    return await _rust_wait(_rust.run('vacuum_service.control', globals(), locals()))
 
-
-@app.post("/stop")
+@app.post('/stop')
 async def stop():
-    return await control("stop")
+    return await _rust_wait(_rust.run('vacuum_service.stop', globals(), locals()))
 
-
-@app.post("/resume")
+@app.post('/resume')
 async def resume():
-    return await control("resume")
+    return await _rust_wait(_rust.run('vacuum_service.resume', globals(), locals()))
 
-
-@app.post("/dock")
+@app.post('/dock')
 async def dock():
-    return await control("dock")
+    return await _rust_wait(_rust.run('vacuum_service.dock', globals(), locals()))

@@ -140,7 +140,7 @@ class ValidationInventoryMath(unittest.TestCase):
     def test_rust_inventory_excludes_local_config_and_binary(self):
         for path in ("Cargo.toml", "Cargo.lock", "rust/core/Cargo.toml", "rust/proxy/src/main.rs"):
             self.assertTrue(self.mod.mirrorable_path(path))
-        for path in ("rust/dev.toml", "config.toml", "kolonka_native.so", "bin/kolonka-proxy"):
+        for path in ("rust/dev.toml", "config.toml", "kolonka_native.so", "bin/kolonka-proxy", "bin/kolonka-cli"):
             self.assertFalse(self.mod.mirrorable_path(path))
 
     def test_rust_replaced_executable_and_mapping_are_stale(self):
@@ -151,15 +151,23 @@ class ValidationInventoryMath(unittest.TestCase):
             exe = root / "bin/kolonka-proxy"
             exe.write_bytes(b"old")
             (root / "12/exe").hardlink_to(exe)
+            cli = root / "bin/kolonka-cli"
+            cli.hardlink_to(exe)
             so = root / "kolonka_native.so"
             so.write_bytes(b"old")
             st = so.stat()
             dev = f"{os.major(st.st_dev):x}:{os.minor(st.st_dev):x}"
             (root / "12/maps").write_text(f"1-2 r-xp 0000 {dev} {st.st_ino} {so}\n")
-            for unit, path in (("kolonka-proxy.service", exe), ("kolonka-bridge.service", so)):
+            clients = ("kolonka-bridge.service", "kolonka-tts.service", "kolonka-wake.service", "kolonka-vacuum.service")
+            for unit in clients:
+                self.assertTrue(self.mod.rust_artifact_matches("12", unit, root, root))
+            for unit, path in (("kolonka-proxy.service", exe), ("kolonka-cli.service", cli),
+                               ("kolonka-bridge.service", so)):
                 self.assertTrue(self.mod.rust_artifact_matches("12", unit, root, root))
                 (root / "new").write_bytes(b"new")
                 (root / "new").replace(path)
+                self.assertFalse(self.mod.rust_artifact_matches("12", unit, root, root))
+            for unit in clients:
                 self.assertFalse(self.mod.rust_artifact_matches("12", unit, root, root))
 
     def test_inventories_filter_mirrorable_skips_toml_ghost(self):
@@ -361,7 +369,9 @@ class BridgeFilesCoverage(unittest.TestCase):
         files = self.mod.BRIDGE_FILES
         for must in ("alice_server/llm.py", "alice_server/asr.py", "alice_server/tts.py"):
             self.assertIn(must, files)
-        others = [f for f in files if f != "config.toml"]
+        if self.mod.HAS_RUST_HANDLERS:
+            self.assertIn("kolonka_async.py", files)
+        others = [f for f in files if f not in {"config.toml", "kolonka_async.py"}]
         self.assertTrue(all(f.startswith('alice_server/') and f.endswith('.py') for f in others))
         self.assertIn("config.toml", files)
         self.assertGreaterEqual(len(files), 49)
@@ -646,6 +656,7 @@ class StationHealth(unittest.TestCase):
         from unittest.mock import patch
         mod = self.mod
         with patch.object(mod, "svc_field", return_value="active"), \
+                patch.object(mod, "rust_artifact_matches", return_value=True), \
                 patch.object(mod, "bridge_checks", return_value=[("STATION_CONNECTION", False, "offline")]), \
                 patch.object(mod, "db_integrity", return_value=(True, [])), \
                 patch.object(mod, "apk_drift", return_value=""), \

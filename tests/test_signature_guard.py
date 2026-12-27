@@ -4,6 +4,7 @@
 заметили (тело подменялось моком), и станция озвучила «произошла ошибка».
 """
 import ast
+import re
 import unittest
 from pathlib import Path
 
@@ -63,3 +64,79 @@ class CallSiteSignatureTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+def _rust_arguments(text, start):
+    """Split one Rust argument list, ignoring strings and nested expressions."""
+    fields = []
+    depth = 0
+    token = re.compile(r'"(?:\\.|[^"\\])*"|//[^\n]*|[\[\](){},]')
+    pos = start
+    for m in token.finditer(text, start):
+        value = m.group()
+        if value[0] in '"/':
+            continue
+        if value in "([{":
+            depth += 1
+            continue
+        elif value in ")]}":
+            if depth:
+                depth -= 1
+                continue
+        elif depth:
+            continue
+        else:
+            assert value == ","
+        field = text[pos:m.start()].strip()
+        if field:
+            fields.append(field)
+        pos = m.end()
+        if value != ",":
+            return fields
+    raise AssertionError("unfinished argument list")
+
+
+def _rust_calls(text):
+    matcher = re.compile(
+        r'\bs\s*\.get\("self"\)\?\s*\.(?:m\(\s*"(\w+)"\s*,|attr\("(\w+)"\)\?\s*\.kw\()'
+    )
+    for match in matcher.finditer(text):
+        method = match[1] or match[2]
+        fields = _rust_arguments(text, match.end())
+        if not fields or not fields[0].startswith("vec!["):
+            continue  # Runtime argument expansion.
+        args = _rust_arguments(fields[0], 5)
+        keys = []
+        if match[2]:
+            assert fields[1].startswith("vec![")
+            for pair in _rust_arguments(fields[1], 5):
+                key = re.match(r'\(\s*"(\w*)"', pair)
+                assert key, pair
+                keys.append(key[1])
+            if "" in keys:
+                continue
+        yield method, len(args), keys, text.count("\n", 0, match.start()) + 1
+
+
+class NativeCallSiteTests(unittest.TestCase):
+    def test_rust_calls_match_their_signatures(self):
+        tree = ast.parse(SOURCE.read_text())
+        source = SOURCE.parents[1] / "rust/bridge/src/uniproxy.rs"
+        calls = list(_rust_calls(source.read_text()))
+        self.assertGreater(sum(m == "_speak_sentences" for m, *_ in calls), 20)
+        problems = []
+        for cls in (n for n in tree.body if isinstance(n, ast.ClassDef)):
+            methods = {f.name: f.args for f in cls.body if isinstance(f, (ast.FunctionDef, ast.AsyncFunctionDef))}
+            for name, count, keys, line in calls:
+                if name not in methods:
+                    continue
+                sig = methods[name]
+                positional = [a.arg for a in sig.posonlyargs + sig.args]
+                if not positional or positional[0] != "self":
+                    continue
+                required = set(positional[1:len(positional) - len(sig.defaults)])
+                required.update(a.arg for a, default in zip(sig.kwonlyargs, sig.kw_defaults) if default is None)
+                given = set(positional[1:1 + count]) | set(keys)
+                if (required - given or (count >= len(positional) and not sig.vararg) or
+                        (not sig.kwarg and set(keys) - set(positional) - {a.arg for a in sig.kwonlyargs})):
+                    problems.append((name, line, required - given))
+        self.assertEqual(problems, [])

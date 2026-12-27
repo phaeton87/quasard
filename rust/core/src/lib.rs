@@ -6,6 +6,7 @@ mod devices;
 mod dialog;
 mod endpoint;
 mod events;
+mod handlers;
 mod media;
 mod scheduler;
 mod session;
@@ -16,6 +17,7 @@ use pyo3::prelude::*;
 #[pymodule]
 fn kolonka_native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("API_VERSION", 1)?;
+    m.add_function(wrap_pyfunction!(handlers::run, m)?)?;
     m.add_class::<audio::OggDemuxer>()?;
     m.add_function(wrap_pyfunction!(audio::split_ogg_pages, m)?)?;
     m.add_function(wrap_pyfunction!(audio::frame_stream, m)?)?;
@@ -39,6 +41,8 @@ fn kolonka_native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<media::MusicRules>()?;
     m.add_function(wrap_pyfunction!(devices::title_stems, m)?)?;
     m.add_function(wrap_pyfunction!(devices::lotok, m)?)?;
+    m.add_function(wrap_pyfunction!(devices::result_phrase, m)?)?;
+    m.add_function(wrap_pyfunction!(devices::focus_deadline, m)?)?;
     m.add_function(wrap_pyfunction!(devices::music_score, m)?)?;
     m.add_function(wrap_pyfunction!(scheduler::fire_due, m)?)?;
     m.add_class::<scheduler::DeliveryPolicy>()?;

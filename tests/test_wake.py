@@ -43,11 +43,49 @@ class WakeEnvGuardTests(unittest.TestCase):
         self.assertEqual(wake_listener.control_for("ну заткнись!"), "cancel")
         self.assertEqual(wake_listener.control_for("заткнись, пожалуйста"), "cancel")
 
-class WakeWiringTests(unittest.TestCase):
-    def test_flush_path_processes_hypothesis(self):
-        from pathlib import Path
 
-        src = Path(wake_listener.__file__).read_text(encoding="utf-8")
-        self.assertIn("await process(text)", src)
-        self.assertEqual(src.count("create_task(_run_cancel())"), 1)
-        self.assertNotIn("to_thread(send_cancel, dev))", src)
+class WakeWiringTests(unittest.IsolatedAsyncioTestCase):
+    async def test_flush_path_processes_hypothesis(self):
+        import asyncio
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock, Mock, patch
+
+        class End(BaseException):
+            pass
+
+        decoder = Mock()
+        decoder.AcceptWaveform.return_value = False
+        decoder.FinalResult.return_value = '{"text":"заткнись"}'
+        vosk = SimpleNamespace(Model=Mock(), KaldiRecognizer=Mock(return_value=decoder), SetLogLevel=Mock())
+        current = 0
+        loop = Mock()
+        loop.time.side_effect = lambda: current
+        jobs = []
+
+        async def receive(*args, **kwargs):
+            nonlocal current
+            current += 1
+            if current == 1:
+                return bytes(512), ("127.0.0.1", 1234)
+            if current < 4:
+                raise TimeoutError
+            raise End
+
+        def schedule(coro):
+            task = asyncio.create_task(coro)
+            jobs.append(task)
+            return task
+
+        mocked = SimpleNamespace(get_running_loop=lambda: loop, wait_for=receive, create_task=schedule,
+                                 to_thread=AsyncMock(side_effect=lambda fn, *args: fn(*args)))
+        with (patch.dict("sys.modules", vosk=vosk), patch.dict("os.environ", DEVICE_ID="synthetic"),
+              patch.object(wake_listener, "WAKE_SENDER_PREFIX", ""), patch.object(wake_listener, "asyncio", mocked),
+              patch.object(wake_listener, "socket", Mock()), patch.object(wake_listener, "_heap_trim", return_value=None),
+              patch.object(wake_listener, "send_cancel", return_value=True) as send):
+            with self.assertRaises(End):
+                await wake_listener.main()
+            await asyncio.gather(*jobs)
+            self.assertEqual(len(jobs), 1)
+            decoder.FinalResult.assert_called_once_with()
+            decoder.Reset.assert_called_once_with()
+            send.assert_called_once_with("synthetic", "заткнись")

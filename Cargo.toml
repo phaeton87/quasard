@@ -1,5 +1,5 @@
 [workspace]
-members = ["rust/proxy", "rust/core"]
+members = ["rust/proxy", "rust/core", "rust/interop", "rust/bridge", "rust/panel", "rust/dialogue", "rust/media", "rust/memory", "rust/language", "rust/cli"]
 resolver = "3"
 
 [workspace.package]
@@ -16,3 +16,27 @@ strip = "debuginfo"
 
 [profile.dev]
 debug = 0
+
+[profile.release.package.kolonka-bridge]
+opt-level = 1
+codegen-units = 64
+
+[profile.release.package.kolonka-panel]
+opt-level = 1
+codegen-units = 64
+
+[profile.release.package.kolonka-dialogue]
+opt-level = 1
+codegen-units = 64
+
+[profile.release.package.kolonka-media]
+opt-level = 1
+codegen-units = 64
+
+[profile.release.package.kolonka-memory]
+opt-level = 1
+codegen-units = 64
+
+[profile.release.package.kolonka-language]
+opt-level = 1
+codegen-units = 64

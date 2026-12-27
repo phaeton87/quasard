@@ -1,3 +1,4 @@
+# CPython signatures, imports and data for rust/bridge/src/tts.rs.
 """Синтез речи. Каждый движок отдаёт PCM (float32 моно + частота) для одного предложения;
 uniproxy склеивает предложения в непрерывный Ogg/Opus 48 кГц и стримит станции.
 
@@ -7,149 +8,58 @@ uniproxy склеивает предложения в непрерывный Ogg
   openai — любой OpenAI-совместимый /audio/speech
 """
 from __future__ import annotations
-
-import asyncio
-import hashlib
+import asyncio  # noqa: F401 - exported to Rust
+import hashlib  # noqa: F401 - exported to Rust
 import logging
-import re
-import threading
-import time
+import re  # noqa: F401 - exported to Rust
+import threading  # noqa: F401 - exported to Rust
+import time  # noqa: F401 - exported to Rust
 from pathlib import Path
-from urllib.parse import urlsplit
-
+from urllib.parse import urlsplit  # noqa: F401 - exported to Rust
 import numpy as np
-
-from .audio import decode_to_pcm, pcm_to_ogg_opus
+from .audio import decode_to_pcm, pcm_to_ogg_opus  # noqa: F401 - exported to Rust
 from .config import TtsCfg
-
-log = logging.getLogger("tts")
-
+import kolonka_native as _rust
+from kolonka_async import wait as _rust_wait
+log = logging.getLogger('tts')
 
 def _prune_tts_cache(cache_dir, keep_days=30.0, now=None):
     """Удаляет *.npz кэша синтеза старше keep_days; возвращает число удалённых."""
-    cutoff = (time.time() if now is None else now) - keep_days * 86400
-    removed = 0
-    for p in cache_dir.glob("*.npz"):
-        try:
-            if p.is_file() and p.stat().st_mtime < cutoff:
-                p.unlink()
-                removed += 1
-        except Exception:
-            continue
-    return removed
-
+    return _rust.run('tts._prune_tts_cache', globals(), locals())
 
 def _cache_prune_due(writes, every=100):
     """Пора ли чистить кэш: каждые every записей (0 - не пора)."""
-    return writes > 0 and writes % every == 0
-
+    return _rust.run('tts._cache_prune_due', globals(), locals())
 
 class Synthesizer:
-    def __init__(self, cfg: TtsCfg, cache_dir: Path) -> None:
-        self.cfg = cfg
-        self.cache_dir = cache_dir / "tts_cache"
-        try:
-            self.cache_dir.mkdir(parents=True, exist_ok=True)
-            _prune_tts_cache(self.cache_dir)
-        except Exception:
-            pass
-        self._lock = threading.Lock()
-        self._client = None
-        self._cache_writes = 0
-        self._warm_after = 0.0
 
-    # ------------------------------------------------------------ API
+    def __init__(self, cfg: TtsCfg, cache_dir: Path) -> None:
+        return _rust.run('tts.Synthesizer___init__', globals(), locals())
+
     def load(self) -> None:
         """Движки сетевые (f5/edge/openai), грузить при старте нечего."""
+        return _rust.run('tts.Synthesizer_load', globals(), locals())
 
     async def warm_local(self) -> tuple[np.ndarray, int] | None:
         """После простоя загружаем голос без проигрывания, кэша фраз и облачного резерва."""
-        if not self.cfg.preload_local or self.cfg.engine != "openai" or time.monotonic() < self._warm_after:
-            return
-        url = urlsplit(self.cfg.base_url)
-        if (url.scheme != "http" or url.hostname not in ("127.0.0.1", "::1")
-                or url.username is not None or url.query or url.fragment):
-            return
-        try:
-            async with asyncio.timeout(8):
-                return await self._openai("Да.", self.cfg.base_url)
-        except Exception as exc:
-            log.warning("Прогрев локального голоса отложен (%s)", type(exc).__name__)
+        return await _rust_wait(_rust.run('tts.Synthesizer_warm_local', globals(), locals()))
 
     async def synth_pcm(self, text: str) -> tuple[np.ndarray, int]:
-        text = _prepare(text)
-        if not text:
-            return np.zeros(0, dtype=np.float32), 48000
-        key = hashlib.sha1(f"{self.cfg.engine}|{self._voice_id()}|{text}".encode()).hexdigest()
-        cached = self.cache_dir / f"{key}.npz"
-        if self.cfg.cache and cached.exists():
-            z = np.load(cached)
-            return z["pcm"].astype(np.float32), int(z["rate"])
-        t0 = time.monotonic()
-        if self.cfg.engine == "edge":
-            pcm, rate = await self._edge(text)
-        elif self.cfg.engine == "openai":
-            try:
-                pcm, rate = await self._openai(text, self.cfg.base_url)
-            except Exception:
-                if not self.cfg.fallback_base_url:
-                    raise
-                log.warning("Основной TTS недоступен, беру резервный", exc_info=True)
-                pcm, rate = await self._openai(text, self.cfg.fallback_base_url)
-        elif self.cfg.engine == "f5":  # отдельный процесс tools/f5_server.py (клон голоса)
-            pcm, rate = await self._openai(text, self.cfg.f5_url)
-        else:
-            raise ValueError(f"Неизвестный TTS engine: {self.cfg.engine}")
-        log.info("TTS %.2fs (%.1fs аудио): %r", time.monotonic() - t0, len(pcm) / rate, text[:60])
-        if self.cfg.cache:
-            self.cache_dir.mkdir(parents=True, exist_ok=True)
-            np.savez(cached, pcm=pcm.astype(np.float16), rate=rate)
-            self._cache_writes = getattr(self, "_cache_writes", 0) + 1
-            if _cache_prune_due(self._cache_writes):
-                _prune_tts_cache(self.cache_dir)
-        return pcm, rate
+        return await _rust_wait(_rust.run('tts.Synthesizer_synth_pcm', globals(), locals()))
 
     async def synth(self, text: str) -> bytes:
         """Целиком в Ogg/Opus (для TTS.Generate и /_say)."""
-        pcm, rate = await self.synth_pcm(text)
-        return pcm_to_ogg_opus(pcm if pcm.size else np.zeros(4800, dtype=np.float32), rate)
+        return await _rust_wait(_rust.run('tts.Synthesizer_synth', globals(), locals()))
 
     def _voice_id(self) -> str:
-        c = self.cfg
-        return {"edge": f"{c.voice}{c.rate}", "f5": c.f5_voice_id}.get(c.engine, c.voice)
+        return _rust.run('tts.Synthesizer__voice_id', globals(), locals())
 
-    # ------------------------------------------------------------ сетевые
     async def _edge(self, text: str) -> tuple[np.ndarray, int]:
-        import edge_tts  # type: ignore
-
-        comm = edge_tts.Communicate(text, self.cfg.voice, rate=self.cfg.rate)
-        mp3 = bytearray()
-        async for chunk in comm.stream():
-            if chunk["type"] == "audio":
-                mp3 += chunk["data"]
-        return await asyncio.to_thread(decode_to_pcm, bytes(mp3)), 48000
+        return await _rust_wait(_rust.run('tts.Synthesizer__edge', globals(), locals()))
 
     async def _openai(self, text: str, base_url: str) -> tuple[np.ndarray, int]:
-        if self._client is None:
-            import httpx
-
-            self._client = httpx.AsyncClient(timeout=60)
-        self._warm_after = time.monotonic() + 120
-        r = await self._client.post(
-            base_url.rstrip("/") + "/audio/speech",
-            headers={"Authorization": f"Bearer {self.cfg.api_key}"},
-            json={"model": self.cfg.openai_model, "voice": self.cfg.voice, "input": text, "response_format": "wav"},
-        )
-        r.raise_for_status()
-        return await asyncio.to_thread(decode_to_pcm, r.content), 48000
-
-
-_UNITS = {"%": " процентов", "°C": " градусов", "°": " градусов", "км/ч": " километров в час", "&": " и "}
-
+        return await _rust_wait(_rust.run('tts.Synthesizer__openai', globals(), locals()))
+_UNITS = {'%': ' процентов', '°C': ' градусов', '°': ' градусов', 'км/ч': ' километров в час', '&': ' и '}
 
 def _prepare(text: str) -> str:
-    text = text.strip()
-    for k, v in _UNITS.items():
-        text = text.replace(k, v)
-    text = re.sub(r"[«»\"“”„*_#]", "", text)
-    return re.sub(r"\s+", " ", text).strip()
+    return _rust.run('tts._prepare', globals(), locals())

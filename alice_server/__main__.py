@@ -1,63 +1,22 @@
+# CPython signatures, imports and data for rust/bridge/src/__main__.rs.
 """Запуск: python -m alice_server [--config config.toml]"""
 from __future__ import annotations
-
-import argparse
-import asyncio
-import logging
-import logging.handlers
-import os
-
-import uvicorn
-
-from .app import create_app
-from .native import ENGINE
-from .config import load_config
-
+import argparse  # noqa: F401 - exported to Rust
+import asyncio  # noqa: F401 - exported to Rust
+import logging  # noqa: F401 - exported to Rust
+import logging.handlers  # noqa: F401 - exported to Rust
+import os  # noqa: F401 - exported to Rust
+import uvicorn  # noqa: F401 - exported to Rust
+from .app import create_app  # noqa: F401 - exported to Rust
+from .native import ENGINE  # noqa: F401 - exported to Rust
+from .config import load_config  # noqa: F401 - exported to Rust
+import kolonka_native as _rust
+from kolonka_async import wait as _rust_wait, iterate as _rust_iter  # noqa: F401 - exported to Rust
 
 async def _serve(cfg) -> None:
-    app = create_app(cfg)
-    servers = []
-    s = cfg.server
-    cert, key = cfg.resolve(s.certfile), cfg.resolve(s.keyfile)
-    transport = os.getenv("KOLONKA_HTTP", "granian" if ENGINE == "rust" else "uvicorn")
-    if transport == "granian":
-        from .transport import serve
-        return await serve(app, s, cert, key)
-    if transport != "uvicorn":
-        raise SystemExit("KOLONKA_HTTP must be granian or uvicorn")
-    common = dict(app=app, host=s.host, log_level=s.log_level.lower(), ws_ping_interval=None, ws_max_size=16 * 1024 * 1024,
-                  proxy_headers=False, timeout_graceful_shutdown=10)
-    if s.https_port:
-        if cert.exists() and key.exists():
-            servers.append(uvicorn.Server(uvicorn.Config(port=s.https_port, ssl_certfile=str(cert),
-                                                         ssl_keyfile=str(key), **common)))
-        else:
-            logging.warning("HTTPS отключён: нет %s / %s (см. tools/gen_certs.py)", cert, key)
-    if s.http_port:
-        servers.append(uvicorn.Server(uvicorn.Config(port=s.http_port, **common)))
-    if not servers:
-        raise SystemExit("Не настроен ни один порт")
-    await asyncio.gather(*(srv.serve() for srv in servers))
-
+    return await _rust_wait(_rust.run('__main__._serve', globals(), locals()))
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description="Локальный бэкенд голосового ассистента (GigaAM + LLM + TTS)")
-    ap.add_argument("--config", default=None)
-    args = ap.parse_args()
-    cfg = load_config(args.config)
-    fmt = "%(asctime)s %(levelname)-5s %(name)s: %(message)s"
-    logging.basicConfig(level=cfg.server.log_level, format=fmt)
-    # Журнал и так шумит служебными строками: каждый HTTP-заход httpx в нём не нужен.
-    logging.getLogger("httpx").setLevel(logging.WARNING)
-    # дублируем лог в файл: удобно смотреть удалённо и после закрытия окна
-    cfg.data_path.mkdir(parents=True, exist_ok=True)
-    fh = logging.handlers.RotatingFileHandler(cfg.data_path / "server.log", maxBytes=5_000_000, backupCount=3, encoding="utf-8")
-    fh.setFormatter(logging.Formatter(fmt))
-    logging.getLogger().addHandler(fh)
-    for name in ("uvicorn", "uvicorn.error"):
-        logging.getLogger(name).addHandler(fh)
-    asyncio.run(_serve(cfg))
-
-
-if __name__ == "__main__":
+    return _rust.run('__main__.main', globals(), locals())
+if __name__ == '__main__':
     main()

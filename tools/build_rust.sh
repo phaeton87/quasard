@@ -15,13 +15,14 @@ if [[ -x .cache/cargo/bin/cargo ]]; then
 fi
 mkdir -p .cache/tmp
 export TMPDIR="$PWD/.cache/tmp"
-unset PYO3_BUILD_EXTENSION_MODULE
+# Keep one ABI3 build across lint, tests and the deployed extension.
+export PYO3_BUILD_EXTENSION_MODULE=1
 cargo fmt --all --check
 cargo test --workspace --release --locked
 cargo clippy --workspace --all-targets --release --locked -- -D warnings
-PYO3_BUILD_EXTENSION_MODULE=1 cargo build --workspace --release --locked
+cargo build --workspace --release --locked
 cd target/release
 ln -sfn libkolonka_native.so kolonka_native.so
-"$PYO3_PYTHON" -B -c 'import kolonka_native as k; assert k.API_VERSION == 1'
-sha256sum libkolonka_native.so kolonka-proxy > kolonka.sha256
+"$PYO3_PYTHON" -B -c 'import kolonka_native as k; assert k.API_VERSION == 1 and all(callable(getattr(k, name)) for name in ("run", "result_phrase", "focus_deadline"))'
+sha256sum libkolonka_native.so kolonka-proxy kolonka-cli > kolonka.sha256
 sha256sum --check kolonka.sha256

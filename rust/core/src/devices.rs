@@ -236,3 +236,38 @@ pub fn title_stems(title: &str) -> Vec<String> {
     }
     stems
 }
+
+/// Normalize a requested end state only after the dialogue layer has rejected
+/// negations, combined commands and ambiguous requests.
+#[pyfunction]
+pub fn result_phrase(kind: &str, matched: &Bound<'_, PyAny>) -> PyResult<String> {
+    let part = |index: usize| matched.get_item(index)?.extract::<String>();
+    Ok(match kind {
+        "tv" => {
+            let verb = if part(2)? == "выключился" {
+                "выключи"
+            } else {
+                "включи"
+            };
+            format!("{verb} {}", part(1)?)
+        }
+        "dock" => "отправь пылесос на базу".into(),
+        "clean" => {
+            let verb = if part(1)? == "помыл" {
+                "помой"
+            } else {
+                "убери"
+            };
+            format!("{verb} {}", part(2)?)
+        }
+        "lotok" => "очисти лоток".into(),
+        "play" => "включи музыку".into(),
+        "stop" => "останови музыку".into(),
+        _ => return Err(PyValueError::new_err("unknown requested state")),
+    })
+}
+
+#[pyfunction]
+pub fn focus_deadline(clock: &Bound<'_, PyAny>, ttl: f64) -> PyResult<f64> {
+    Ok(clock.call_method0("monotonic")?.extract::<f64>()? + ttl)
+}

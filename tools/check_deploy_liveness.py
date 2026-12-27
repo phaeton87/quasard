@@ -53,7 +53,10 @@ def _bridge_files():
     return sorted(str(p.relative_to(ROOT)) for p in (ROOT / "alice_server").rglob("*.py"))
 
 
-BRIDGE_FILES = _bridge_files() + (["config.toml"] if (ROOT / "config.toml").exists() else [])
+# Pre-migration deployments have the first native core without async bindings.
+# Inspect the deployed version, including when checking before an upgrade.
+HAS_RUST_HANDLERS = (ROOT / "rust/core/src/handlers.rs").is_file()
+BRIDGE_FILES = _bridge_files() + (["kolonka_async.py"] if HAS_RUST_HANDLERS else []) + (["config.toml"] if (ROOT / "config.toml").exists() else [])
 
 
 def unit_mirror_drift(root, etc_path):
@@ -197,15 +200,21 @@ def enter_epoch_for(unit: str) -> float:
     return base
 
 
+RUST_MODULE_SERVICES = {
+    "kolonka-bridge.service", "kolonka-wake.service", "kolonka-tts.service", "kolonka-vacuum.service"
+}
+RUST_SERVICES = RUST_MODULE_SERVICES | {"kolonka-proxy.service", "kolonka-cli.service"}
+
+
 def rust_artifact_matches(pid, unit, root=ROOT, proc=Path("/proc")):
     """Compare actual executable / mapped shared object to the installed inode."""
     if not pid or not pid.isdigit() or pid == "0":
         return False
     try:
-        if unit == "kolonka-proxy.service":
-            binary = root / "bin/kolonka-proxy"
+        if unit in {"kolonka-proxy.service", "kolonka-cli.service"}:
+            binary = root / "bin" / unit.removesuffix(".service")
             return not binary.is_symlink() and (proc / pid / "exe").samefile(binary)
-        if unit == "kolonka-bridge.service":
+        if unit in RUST_MODULE_SERVICES:
             library = root / "kolonka_native.so"
             if library.is_symlink():
                 return False
@@ -524,7 +533,7 @@ def main():
         pid = svc_field(u, "MainPID")
         script, mt = script_from_pid(pid)
         verdict = "n/a"
-        if state == "active" and u in {"kolonka-bridge.service", "kolonka-proxy.service"}:
+        if state == "active" and u in RUST_SERVICES:
             unit_file = ROOT / "tools" / "units" / u
             if unit_file.is_file() and "Environment=KOLONKA_ENGINE=rust" in unit_file.read_text().splitlines():
                 if rust_artifact_matches(pid, u):
@@ -532,9 +541,17 @@ def main():
                 else:
                     verdict = "STALE(rust-artifact)"
                     stale.append(u)
+        if HAS_RUST_HANDLERS and u in RUST_MODULE_SERVICES and verdict == "rust=loaded":
+            loaded = [ROOT / "kolonka_async.py"]
+            if u == "kolonka-vacuum.service":
+                loaded.append(ROOT / "home/vacuum_service.py")
+            if any(not path.is_file() or not fresh(path.stat().st_mtime, enter_epoch) for path in loaded):
+                verdict = "STALE(rust-bindings)"
+                stale.append(u)
         if state == "active" and script:
             if fresh(mt, enter_epoch):
-                verdict = "fresh"
+                if verdict == "n/a":
+                    verdict = "fresh"
             else:
                 verdict = "STALE(mtime>service-start)"
                 stale.append(u)

@@ -6,7 +6,8 @@ Wants=network-online.target
 [Service]
 Type=simple
 WorkingDirectory=/opt/kolonka
-ExecStart=/opt/kolonka/.venv/bin/python /opt/kolonka/home/cli_service.py
+Environment=KOLONKA_ENGINE=rust
+ExecStart=/opt/kolonka/bin/kolonka-cli
 Restart=always
 RestartSec=2
 TimeoutStopSec=5

@@ -592,17 +592,82 @@ dependencies = [
 ]
 
 [[package]]
+name = "kolonka-bridge"
+version = "0.1.0"
+dependencies = [
+ "kolonka-interop",
+]
+
+[[package]]
+name = "kolonka-cli"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "kolonka-dialogue"
+version = "0.1.0"
+dependencies = [
+ "kolonka-interop",
+]
+
+[[package]]
+name = "kolonka-interop"
+version = "0.1.0"
+dependencies = [
+ "pyo3",
+]
+
+[[package]]
+name = "kolonka-language"
+version = "0.1.0"
+dependencies = [
+ "kolonka-interop",
+]
+
+[[package]]
+name = "kolonka-media"
+version = "0.1.0"
+dependencies = [
+ "kolonka-interop",
+]
+
+[[package]]
+name = "kolonka-memory"
+version = "0.1.0"
+dependencies = [
+ "kolonka-interop",
+]
+
+[[package]]
 name = "kolonka-native"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "chrono",
+ "kolonka-bridge",
+ "kolonka-dialogue",
+ "kolonka-interop",
+ "kolonka-language",
+ "kolonka-media",
+ "kolonka-memory",
+ "kolonka-panel",
  "prost",
  "prost-reflect",
  "pyo3",
  "regex",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "kolonka-panel"
+version = "0.1.0"
+dependencies = [
+ "kolonka-interop",
 ]
 
 [[package]]
