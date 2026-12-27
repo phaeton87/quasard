@@ -23,6 +23,7 @@ flock -n 9
 [[ "$(git rev-parse --show-toplevel)" == "$VALID" ]]
 [[ -z "$(git remote)" ]] || { echo "Use a local validation repository"; exit 2; }
 git diff --quiet HEAD --
+[[ -z "$(git status --porcelain)" ]] || { echo "Dirty validation tree"; exit 2; }
 list=$(mktemp /devel/tmp/kolonka-sync-list-XXXXXX)
 list_mirror=$(mktemp /devel/tmp/kolonka-sync-mirror-XXXXXX)
 trap 'rm -f "$list" "$list_mirror"' EXIT
@@ -44,7 +45,7 @@ safe_names = {".gitignore", "requirements.txt", "home/requirements.txt",
 
 def mirrorable(p):
     rust = str(p) in {"Cargo.toml", "Cargo.lock"} or (
-        p.parts[0] == "rust" and (p.suffix == ".rs" or p.name == "Cargo.toml"))
+        p.parts[0] == "rust" and (p.suffix == ".rs" or p.name in {"Cargo.toml", "Cargo.lock"}))
     return rust or p.suffix in allowed_suffix or str(p) in safe_names
 
 
@@ -56,7 +57,7 @@ required = {Path("alice_server/static/panel_app.js"), Path("alice_server/assista
 if (source / "rust").is_dir():
     required.update({Path("Cargo.toml"), Path("Cargo.lock")})
     required.update(p.relative_to(source) for p in (source / "rust").rglob("*")
-                    if (p.name == "Cargo.toml" or p.suffix == ".rs") and p.is_file())
+                    if (p.name in {"Cargo.toml", "Cargo.lock"} or p.suffix == ".rs") and p.is_file())
 for folder in ("alice_server", "tests", "tools", "home"):
     required.update(p.relative_to(source) for p in (source / folder).rglob("*")
                     if p.suffix in {".py", ".js", ".sh"} and p.is_file())
@@ -79,6 +80,14 @@ rsync -r --files-from="$list_mirror" --from0 "$PROD/" "$stage/files/"
 rsync -r --checksum --files-from="$list_mirror" --from0 "$stage/files/" ./
 sha256sum --check --status "$stage/hashes"
 (cd "$PROD" && sha256sum --check --status "$stage/hashes")
+# Remove only byte-identical migrated bindings from the previous inventory.
+while IFS= read -r -d "" old; do
+    [[ ! -e "$PROD/$old" ]] || continue
+    moved="rust/bridge-compat/src/$(basename -- "$old")"
+    [[ -f "$stage/files/$moved" && ! -L "$old" ]]
+    cmp -- "$old" "$stage/files/$moved"
+    git rm -q -- "$old"
+done < <(git ls-files -z -- 'rust/bridge/src/*.rs')
 git add -A --
 if ! git diff --cached --quiet; then
     git -c user.name="Kolonka validation" -c user.email="validation@localhost" commit -qm "Mirrorable prod-tracked inventory $(date -Iseconds)"

@@ -1,4 +1,4 @@
-# CPython signatures, imports and data for rust/bridge/src/station_cli.rs.
+# CPython signatures, imports and data for rust/bridge-compat/src/station_cli.rs.
 """Управление колонкой через её собственный CLI (`q cli`) по SSH.
 
 В прошивке 1.324 есть два плеера: наш audio_play уходит в новый AudioPlayerCapability,

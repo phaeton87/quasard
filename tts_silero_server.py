@@ -1,4 +1,4 @@
-# CPython signatures, imports and data for rust/bridge/src/tts_silero_server.rs.
+# CPython signatures, imports and data for rust/bridge-compat/src/tts_silero_server.rs.
 """OpenAI-совместимый /v1/audio/speech поверх Silero v5 (ru), локально.
 
 Запуск:  .venv\\Scripts\\python.exe tts_silero_server.py  (порт 8778)

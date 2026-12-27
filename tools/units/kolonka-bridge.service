@@ -6,16 +6,15 @@ Wants=network-online.target
 [Service]
 Type=simple
 WorkingDirectory=/opt/kolonka
-Environment=PYTHONUNBUFFERED=1
 Environment=KOLONKA_ENGINE=rust
-Environment=KOLONKA_NATIVE_ASR=1
 Environment=KOLONKA_ORT_LIBRARY=/opt/kolonka/lib/libonnxruntime.so.1.22.0
-Environment=PYTHONIOENCODING=utf-8
-Environment=TORCH_HOME=/opt/kolonka/.cache/torch
 Environment=ZGPD_BASE=http://127.0.0.1:8001
 Environment=ZGPD_PUBLIC_BASE=http://192.168.200.2:8085
 Environment=ZGPD_TOKEN_FILE=/opt/kolonka/data/zgpd_token.txt
-ExecStart=/opt/kolonka/.venv/bin/python -m alice_server
+Environment=KOLONKA_ASR_BIN=/opt/kolonka/bin/kolonka-asr
+Environment=KOLONKA_ASR_LIB=/opt/kolonka/lib
+Environment=KOLONKA_ASR_MODELS=/opt/kolonka/models/gigaam-v3_e2e_rnnt
+ExecStart=/opt/kolonka/bin/kolonka-bridge
 Restart=always
 RestartSec=5
 User=root

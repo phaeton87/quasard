@@ -1,4 +1,5 @@
 [package]
+workspace = "../core"
 name = "kolonka-media"
 version.workspace = true
 edition.workspace = true

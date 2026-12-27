@@ -1,4 +1,4 @@
-# CPython signatures, imports and data for rust/bridge/src/protocol.rs.
+# CPython signatures, imports and data for rust/bridge-compat/src/protocol.rs.
 """Сборка JSON-сообщений протокола uniproxy (wss://uniproxy.alice.yandex.net/uni.ws).
 
 Форматы сняты с реального трафика Яндекс Станции 2 (прошивка 1.56, HAR).

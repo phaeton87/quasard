@@ -120,7 +120,7 @@ def _rust_calls(text):
 class NativeCallSiteTests(unittest.TestCase):
     def test_rust_calls_match_their_signatures(self):
         tree = ast.parse(SOURCE.read_text())
-        source = SOURCE.parents[1] / "rust/bridge/src/uniproxy.rs"
+        source = SOURCE.parents[1] / "rust/bridge-compat/src/uniproxy.rs"
         calls = list(_rust_calls(source.read_text()))
         self.assertGreater(sum(m == "_speak_sentences" for m, *_ in calls), 20)
         problems = []

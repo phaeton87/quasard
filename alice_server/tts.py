@@ -1,4 +1,4 @@
-# CPython signatures, imports and data for rust/bridge/src/tts.rs.
+# CPython signatures, imports and data for rust/bridge-compat/src/tts.rs.
 """Синтез речи. Каждый движок отдаёт PCM (float32 моно + частота) для одного предложения;
 uniproxy склеивает предложения в непрерывный Ogg/Opus 48 кГц и стримит станции.
 

@@ -1,4 +1,4 @@
-# CPython signatures, imports and data for rust/bridge/src/vacuum_service.rs.
+# CPython signatures, imports and data for rust/bridge-compat/src/vacuum_service.rs.
 """Roborock на localhost:9086, в отдельном окружении от голосового моста."""
 from __future__ import annotations
 import asyncio  # noqa: F401 - exported to Rust

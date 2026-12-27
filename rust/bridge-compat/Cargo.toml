@@ -1,0 +1,11 @@
+[package]
+workspace = "../core"
+name = "kolonka-bridge-compat"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+kolonka-interop = { path = "../interop" }
+kolonka-speech = { path = "../speech" }
+kolonka-vad = { path = "../vad" }

@@ -121,7 +121,7 @@ def mirrorable_path(p):
     s = str(p)
     path = Path(s)
     if s in ("Cargo.toml", "Cargo.lock") or (s.startswith("rust/") and
-            (path.suffix == ".rs" or path.name == "Cargo.toml")):
+            (path.suffix == ".rs" or path.name in ("Cargo.toml", "Cargo.lock"))):
         return True
     return (path.suffix in {".py", ".js", ".html", ".svg", ".png", ".webp", ".md", ".java", ".sh",
                                ".ps1", ".service", ".timer", ".desc", ".onnx", ".css"}
@@ -206,7 +206,7 @@ RUST_MODULE_SERVICES = {
 RUST_BINARIES = {"kolonka-proxy.service", "kolonka-cli.service"}
 # Pre-release checks inspect the currently published units, even when the
 # development copy already contains a new executable.
-for _voice in ("kolonka-wake", "kolonka-tts", "kolonka-vacuum"):
+for _voice in ("kolonka-bridge", "kolonka-wake", "kolonka-tts", "kolonka-vacuum"):
     _unit = _voice + ".service"
     _file = ROOT / "tools" / "units" / _unit
     if _file.is_file() and f"ExecStart=/opt/kolonka/bin/{_voice}" in _file.read_text().splitlines():
@@ -235,13 +235,17 @@ def rust_artifact_matches(pid, unit, root=ROOT, proc=Path("/proc")):
             binary = root / "bin" / unit.removesuffix(".service")
             if binary.is_symlink() or not (proc / pid / "exe").samefile(binary):
                 return False
-            if unit in {"kolonka-wake.service", "kolonka-tts.service", "kolonka-vacuum.service"}:
+            if unit in {"kolonka-bridge.service", "kolonka-wake.service", "kolonka-tts.service", "kolonka-vacuum.service"}:
                 maps = (proc / pid / "maps").read_text()
                 if any(word in maps for word in ("libpython", "kolonka_native.so", "/.venv")):
                     return False
                 if unit == "kolonka-vacuum.service":
                     return True
-                libs = ("libvosk.so",) if unit == "kolonka-wake.service" else ("libtorch_cpu.so", "libc10.so")
+                libs = {
+                    "kolonka-bridge.service": ("libonnxruntime.so.1.22.0",),
+                    "kolonka-wake.service": ("libvosk.so",),
+                    "kolonka-tts.service": ("libtorch_cpu.so", "libc10.so"),
+                }[unit]
                 for name in libs:
                     path = root / "lib" / name
                     if path.is_symlink() or not mapped_library_matches(path, maps):
@@ -602,14 +606,16 @@ def main():
         all_fresh, worst = True, ""
         verdict = "n/a"
         if state == "active":
-            for rel in BRIDGE_FILES:
+            watched = ("config.toml", "alice_server/assets/silero_vad.onnx") if u in RUST_BINARIES else BRIDGE_FILES
+            for rel in watched:
                 p = ROOT / rel
                 if p.exists():
                     if not fresh(p.stat().st_mtime, enter_epoch):
                         all_fresh, worst = False, rel
                         stale.append(u)
             verdict = "fresh" if all_fresh else "STALE(" + worst + ")"
-        rows.append(f"{u:24} {state:8} enter={enter[:16]:16} script=(alice_server module) "
+        entry = "kolonka-bridge" if u in RUST_BINARIES else "alice_server module"
+        rows.append(f"{u:24} {state:8} enter={enter[:16]:16} script=({entry}) "
                     f"mtime=bridge-files {verdict}")
         # Restarting a healthy bridge cannot bring an unplugged speaker back.
         if state == "active":

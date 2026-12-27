@@ -1,289 +1,212 @@
-use kolonka_interop::*;
+use super::*;
+use axum::{
+    Extension, Router,
+    body::to_bytes,
+    extract::{FromRequestParts, Request, State, ws::WebSocketUpgrade},
+};
+use hyper_util::{
+    rt::{TokioExecutor, TokioIo},
+    server::conn::auto::Builder,
+    service::TowerToHyperService,
+};
+use std::{io::BufReader, net::SocketAddr};
+use tokio::{
+    io::{AsyncRead, AsyncWrite},
+    net::TcpListener,
+    task::JoinSet,
+};
+use tokio_rustls::{TlsAcceptor, rustls::ServerConfig};
 
-pub fn run(name: &str, s: Scope) -> PyResult<Value> {
-    let io = Events::default();
-    match name {
-        "transport.serve" => task(io.clone(), handle_serve(s, io)),
-        _ => Err(unknown(name)),
+fn tls(app: &App) -> Result<TlsAcceptor> {
+    let open =
+        |k: &str| fs::File::open(app.cfg.root.join(s(&app.cfg["server"][k]))).map(BufReader::new);
+    let certs = rustls_pemfile::certs(&mut open("certfile")?).collect::<std::io::Result<_>>()?;
+    let key = rustls_pemfile::private_key(&mut open("keyfile")?)?.context("missing server key")?;
+    let provider = tokio_rustls::rustls::crypto::aws_lc_rs::default_provider();
+    let mut config = ServerConfig::builder_with_provider(Arc::new(provider))
+        .with_safe_default_protocol_versions()?
+        .with_no_client_auth()
+        .with_single_cert(certs, key)?;
+    config.alpn_protocols = vec![b"http/1.1".to_vec()];
+    Ok(TlsAcceptor::from(Arc::new(config)))
+}
+pub async fn serve(app: App) -> Result<()> {
+    let server = &app.cfg["server"];
+    let mut sockets = vec![];
+    for (name, secure) in [("http_port", false), ("https_port", true)] {
+        let port = u16::try_from(int(&server[name]))?;
+        if port == 0 {
+            continue;
+        }
+        let listener = TcpListener::bind((s(&server["host"]), port)).await?;
+        sockets.push((listener, if secure { Some(tls(&app)?) } else { None }));
+    }
+    ensure!(!sockets.is_empty(), "no active listener");
+    let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+    let mut tasks = JoinSet::new();
+    for (listener, acceptor) in sockets {
+        tasks.spawn(listen(app.clone(), listener, acceptor));
+    }
+    let plans = tokio::spawn(plans::run(app.clone()));
+    let jobs = tokio::spawn(jobs::run(app.clone()));
+    let warm = tokio::spawn(warm::run(app.clone()));
+    let voice = tokio::spawn(audio::preload(app.clone()));
+    eprintln!("kolonka-bridge listeners ready");
+    tokio::select! {
+        _=term.recv()=>{},
+        _=tokio::signal::ctrl_c()=>{},
+        reason=tasks.join_next()=>{app.stop.cancel();anyhow::bail!("listener stopped: {reason:?}");},
+    }
+    app.stop.cancel();
+    let _ = tokio::time::timeout(Duration::from_secs(5), async {
+        while tasks.join_next().await.is_some() {}
+        while !app.peers.ids().is_empty() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let _ = jobs.await;
+        let _ = plans.await;
+        let _ = voice.await;
+        let _ = warm.await;
+    })
+    .await;
+    Ok(())
+}
+#[derive(Clone, Copy)]
+pub struct Peer {
+    pub addr: SocketAddr,
+    pub secure: bool,
+}
+async fn listen(app: App, listener: TcpListener, tls: Option<TlsAcceptor>) -> Result<()> {
+    let mut connections = JoinSet::new();
+    let router = Router::new().fallback(route).with_state(app.clone());
+    loop {
+        tokio::select! {
+            _=app.stop.cancelled()=>break,
+            Some(_)=connections.join_next()=>{},
+            result=listener.accept()=>{
+                let (socket,addr)=result?;
+                if connections.len()>=512{continue;}
+                let _=socket.set_nodelay(true);
+                let acceptor=tls.clone();
+                let router=router.clone().layer(Extension(Peer{addr,secure:acceptor.is_some()}));
+                let stop=app.stop.clone();
+                connections.spawn(async move{
+                    if let Some(tls)=acceptor{
+                        if let Ok(Ok(io))=tokio::time::timeout(Duration::from_secs(10),tls.accept(socket)).await{
+                            handle(io,router,stop).await;
+                        }
+                    }else{handle(socket,router,stop).await;}
+                });
+            }
+        }
+    }
+    while connections.join_next().await.is_some() {}
+    Ok(())
+}
+async fn handle<T: AsyncRead + AsyncWrite + Send + Unpin + 'static>(
+    socket: T,
+    router: Router,
+    stop: CancellationToken,
+) {
+    let mut builder = Builder::new(TokioExecutor::new()).http1_only();
+    builder
+        .http1()
+        .timer(hyper_util::rt::TokioTimer::new())
+        .header_read_timeout(Duration::from_secs(12));
+    let conn = builder
+        .serve_connection_with_upgrades(TokioIo::new(socket), TowerToHyperService::new(router));
+    tokio::pin!(conn);
+    tokio::select! {
+        _=&mut conn=>{},
+        _=stop.cancelled()=>{conn.as_mut().graceful_shutdown();let _=conn.await;}
     }
 }
-
-async fn handle_serve(s: Scope, io: Events) -> Body {
-    s.set("HTTPModes", s.import("granian.constants", 0, "HTTPModes")?)?;
-    s.set(
-        "Interfaces",
-        s.import("granian.constants", 0, "Interfaces")?,
-    )?;
-    s.set(
-        "SSLProtocols",
-        s.import("granian.constants", 0, "SSLProtocols")?,
-    )?;
-    s.set("Server", s.import("granian.server.embed", 0, "Server")?)?;
-    // Keep the station's TLS 1.2 support and concurrent WS/streaming requests.
-    // The embedded workers share the caller's asyncio loop. Neither worker owns
-    // lifespan, otherwise there would be two independent shutdown sequences.
-    s.set(
-        "options",
-        s.get("dict")?.kw(
-            vec![],
-            vec![
-                ("target", s.get("app")?),
-                ("address", s.get("settings")?.attr("host")?),
-                ("interface", s.get("Interfaces")?.attr("ASGINL")?),
-                ("http", s.get("HTTPModes")?.attr("http1")?),
-                ("log_enabled", v(false)),
-            ],
-        )?,
-    )?;
-
-    s.set("servers", list(vec![])?)?;
-
-    if s.get("settings")?.attr("https_port")?.truth()? {
-        if (s.get("cert")?.m("is_file", vec![])?.truth()?
-            && s.get("key")?.m("is_file", vec![])?.truth()?)
+fn internal(path: &str) -> bool {
+    [
+        "/_status",
+        "/_say",
+        "/_directive",
+        "/_listen",
+        "/_cancel",
+        "/_music",
+    ]
+    .iter()
+    .any(|prefix| path.starts_with(prefix))
+}
+async fn route(State(app): State<App>, Extension(peer): Extension<Peer>, req: Request) -> Reply {
+    let (mut parts, body) = req.into_parts();
+    let path = parts.uri.path();
+    let (_, normalized) = kolonka_station::session::host_path(header(&parts.headers, "host"), path);
+    let path = normalized.as_deref().unwrap_or(path);
+    if internal(path)
+        && (!matches!(peer.addr.ip(),std::net::IpAddr::V4(v) if v==std::net::Ipv4Addr::LOCALHOST)
+            && peer.addr.ip() != std::net::Ipv6Addr::LOCALHOST
+            || parts.headers.contains_key("x-real-ip")
+            || parts.headers.contains_key("x-forwarded-for"))
+    {
+        return Ok((
+            StatusCode::FORBIDDEN,
+            Json(json!({"status":"error","error":"эндпоинт только локальный"})),
+        )
+            .into_response());
+    }
+    // The public reverse proxy serves the panel. Station protocols are LAN-only.
+    if path != "/assistant" && !path.starts_with("/assistant/") {
+        let lan = match peer.addr.ip() {
+            std::net::IpAddr::V4(ip) => ip.is_loopback() || ip.is_private() || ip.is_link_local(),
+            std::net::IpAddr::V6(ip) => {
+                ip.is_loopback() || ip.is_unique_local() || ip.is_unicast_link_local()
+            }
+        };
+        if !lan
+            || ["forwarded", "x-real-ip", "x-forwarded-for"]
+                .iter()
+                .any(|h| parts.headers.contains_key(*h))
         {
-            let _ = s.get("servers")?.m(
-                "append",
-                vec![s.get("Server")?.kw(
-                    vec![],
-                    vec![
-                        ("port", s.get("settings")?.attr("https_port")?),
-                        ("ssl_cert", s.get("cert")?),
-                        ("ssl_key", s.get("key")?),
-                        ("ssl_protocol_min", s.get("SSLProtocols")?.attr("tls12")?),
-                        ("", s.get("options")?),
-                    ],
-                )?],
-            )?;
-        } else {
-            let _ = s.get("logging")?.m(
-                "warning",
-                vec![
-                    v("HTTPS отключён, проверьте %s и %s"),
-                    s.get("cert")?,
-                    s.get("key")?,
-                ],
-            )?;
+            return Err(reject(403, "Доступ только из локальной сети"));
         }
     }
-    if s.get("settings")?.attr("http_port")?.truth()? {
-        let _ = s.get("servers")?.m(
-            "append",
-            vec![s.get("Server")?.kw(
-                vec![],
-                vec![
-                    ("port", s.get("settings")?.attr("http_port")?),
-                    ("", s.get("options")?),
-                ],
-            )?],
-        )?;
-    }
-    if !(s.get("servers")?.truth()?) {
-        return Err(error(
-            s.get("SystemExit")?
-                .call(vec![v("Не настроен ни один порт")])?,
-        ));
-    }
-    s.set("loop", s.get("asyncio")?.m("get_running_loop", vec![])?)?;
-
-    s.set("signals", {
-        if s.get("stop")?.is(none()) {
-            tuple(vec![
-                s.get("signal")?.attr("SIGTERM")?,
-                s.get("signal")?.attr("SIGINT")?,
-            ])?
-        } else {
-            tuple(vec![])?
+    if path == "/uni.ws" {
+        let id = header(&parts.headers, "x-uprx-device-id");
+        if id.is_empty() || id == "unknown" || id.len() > 200 || id.starts_with("acc:") {
+            return Err(reject(400, "Нужен идентификатор станции"));
         }
-    })?;
-
-    s.set("stop", {
-        let value = s.get("stop")?;
-        if value.truth()? {
-            value
-        } else {
-            s.get("asyncio")?.m("Event", vec![])?
-        }
-    })?;
-
-    for item in s.get("signals")?.items()? {
-        s.set("sig", item?)?;
-        let _ = s.get("loop")?.m(
-            "add_signal_handler",
-            vec![s.get("sig")?, s.get("stop")?.attr("set")?],
-        )?;
+        let upgrade = WebSocketUpgrade::from_request_parts(&mut parts, &())
+            .await
+            .map_err(|_| reject(400, "Нужен WebSocket"))?;
+        return Ok(upgrade
+            .max_message_size(16 * 1024 * 1024)
+            .on_upgrade(move |socket| station::session(app, socket, parts.headers)));
     }
-    match ({
-        let pending: Body = async {
-            s.set("api", s.get("app")?.attr("app")?)?;
-
-            {
-                let manager = s
-                    .get("api")?
-                    .attr("router")?
-                    .m("lifespan_context", vec![s.get("api")?])?;
-                let entered = io.wait(manager.m("__aenter__", vec![])?).await?;
-                let pending: Body = async {
-                    s.set("workers", {
-                        let source = s.get("servers")?;
-                        let s = s.child()?;
-                        let out = list(vec![])?;
-                        for item in source.items()? {
-                            s.set("server", item?)?;
-                            out.m(
-                                "append",
-                                vec![s.get("asyncio")?.m(
-                                    "create_task",
-                                    vec![s.get("server")?.m("serve", vec![])?],
-                                )?],
-                            )?;
-                        }
-                        out
-                    })?;
-
-                    s.set(
-                        "shutdown",
-                        s.get("asyncio")?
-                            .m("create_task", vec![s.get("stop")?.m("wait", vec![])?])?,
-                    )?;
-
-                    match ({
-                        let pending: Body = async {
-                            {
-                                let [part0, part1] = io
-                                    .wait(s.get("asyncio")?.attr("wait")?.kw(
-                                        vec![list({
-                                            let mut args = Vec::new();
-                                            for item in s.get("workers")?.items()? {
-                                                args.push(item?);
-                                            }
-                                            args.push(s.get("shutdown")?);
-                                            args
-                                        })?],
-                                        vec![(
-                                            "return_when",
-                                            s.get("asyncio")?.attr("FIRST_COMPLETED")?,
-                                        )],
-                                    )?)
-                                    .await?
-                                    .unpack()?;
-                                s.set("done", part0)?;
-                                s.set("_", part1)?;
-                            }
-                            for item in s.get("done")?.items()? {
-                                s.set("task", item?)?;
-                                if !s.get("task")?.is(s.get("shutdown")?) {
-                                    let _ = s.get("task")?.m("result", vec![])?;
-                                    return Err(error(
-                                        s.get("RuntimeError")?
-                                            .call(vec![v("HTTP listener stopped unexpectedly")])?,
-                                    ));
-                                }
-                            }
-                            Ok::<Flow, PyErr>(Flow::Next)
-                        }
-                        .await;
-                        match async {
-                            let _ = s.get("shutdown")?.m("cancel", vec![])?;
-                            // Close long-lived sockets while both Rust workers can still
-                            // deliver the close frame. Don't accept replacement sessions.
-                            {
-                                let value = v(true);
-                                s.get("api")?.attr("state")?.field("closing", value)?;
-                            }
-                            match ({
-                                let pending: Body = async {
-                                    let _ = io
-                                        .wait(s.get("asyncio")?.m(
-                                            "wait_for",
-                                            vec![
-                                                    s.get("api")?
-                                                        .attr("state")?
-                                                        .attr("svc")?
-                                                        .m("close_connections", vec![])?,
-                                                    v(5i64),
-                                                ],
-                                        )?)
-                                        .await?;
-                                    Ok::<Flow, PyErr>(Flow::Next)
-                                }
-                                .await;
-                                match async {
-                                    for item in s.get("servers")?.items()? {
-                                        s.set("server", item?)?;
-                                        let _ = s.get("server")?.m("stop", vec![])?;
-                                    }
-                                    let _ = io
-                                        .wait(s.get("asyncio")?.m(
-                                            "wait_for",
-                                            vec![
-                                                s.get("asyncio")?.m("gather", {
-                                                    let mut args = Vec::new();
-                                                    for item in s.get("workers")?.items()? {
-                                                        args.push(item?);
-                                                    }
-                                                    args
-                                                })?,
-                                                v(12i64),
-                                            ],
-                                        )?)
-                                        .await?;
-                                    Ok::<Flow, PyErr>(Flow::Next)
-                                }
-                                .await?
-                                {
-                                    Flow::Next => {}
-                                    other => return Ok(other),
-                                }
-                                pending
-                            })? {
-                                Flow::Next => {}
-                                other => return Ok(other),
-                            }
-                            Ok::<Flow, PyErr>(Flow::Next)
-                        }
-                        .await?
-                        {
-                            Flow::Next => {}
-                            other => return Ok(other),
-                        }
-                        pending
-                    })? {
-                        Flow::Next => {}
-                        other => return Ok(other),
-                    }
-                    Ok::<Flow, PyErr>(Flow::Next)
-                }
-                .await;
-                let suppress = io
-                    .wait(manager.m("__aexit__", exit_args(&pending))?)
-                    .await?;
-                if pending.is_ok() || !suppress.truth()? {
-                    match pending? {
-                        Flow::Next => {}
-                        other => return Ok(other),
-                    }
-                }
-            }
-            Ok::<Flow, PyErr>(Flow::Next)
-        }
+    if !header(&parts.headers, "upgrade").is_empty() {
+        return Err(reject(403, "WebSocket недоступен"));
+    }
+    let params: Params = url::form_urlencoded::parse(parts.uri.query().unwrap_or("").as_bytes())
+        .into_owned()
+        .collect();
+    let data = tokio::time::timeout(Duration::from_secs(15), to_bytes(body, 4 * 1024 * 1024))
+        .await
+        .map_err(|_| reject(408, "Истекло время чтения"))?
+        .map_err(|_| reject(413, "Превышен размер запроса"))?;
+    let method = parts.method.as_str();
+    if path == "/assistant" || path.starts_with("/assistant/") {
+        return panel::route(
+            app,
+            peer,
+            method,
+            &path[10..],
+            &parts.headers,
+            &data,
+            params,
+        )
         .await;
-        match (|| -> Body {
-            for item in s.get("signals")?.items()? {
-                s.set("sig", item?)?;
-                let _ = s
-                    .get("loop")?
-                    .m("remove_signal_handler", vec![s.get("sig")?])?;
-            }
-            Ok(Flow::Next)
-        })()? {
-            Flow::Next => {}
-            other => return Ok(other),
-        }
-        pending
-    })? {
-        Flow::Next => {}
-        other => return Ok(other),
     }
-    Ok(Flow::Next)
+    if internal(path) {
+        return station::control(app, method, path, &data).await;
+    }
+    let path = path.to_owned();
+    tokio::task::spawn_blocking(move || {
+        quasar::handle(&app, parts.method.as_str(), &path, params, &data)
+    })
+    .await?
 }

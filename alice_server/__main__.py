@@ -1,4 +1,4 @@
-# CPython signatures, imports and data for rust/bridge/src/__main__.rs.
+# CPython signatures, imports and data for rust/bridge-compat/src/__main__.rs.
 """Запуск: python -m alice_server [--config config.toml]"""
 from __future__ import annotations
 import argparse  # noqa: F401 - exported to Rust

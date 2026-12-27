@@ -12,9 +12,52 @@ pyo3 = { version = "0.27", features = ["abi3-py312"] }
 serde_json.workspace = true
 kolonka-station = { path = "../station" }
 kolonka-interop = { path = "../interop" }
-kolonka-bridge = { path = "../bridge" }
+kolonka-bridge = { package = "kolonka-bridge-compat", path = "../bridge-compat" }
 kolonka-panel = { path = "../panel" }
 kolonka-dialogue = { path = "../dialogue" }
 kolonka-media = { path = "../media" }
 kolonka-memory = { path = "../memory" }
 kolonka-language = { path = "../language" }
+
+# Historical interpreter bindings for parity tests only.
+[workspace]
+members = ["../interop", "../bridge-compat", "../panel", "../dialogue", "../media", "../memory", "../language"]
+resolver = "3"
+
+[workspace.package]
+edition = "2024"
+version = "0.1.0"
+publish = false
+
+[workspace.dependencies]
+serde_json = "1"
+
+[profile.release]
+strip = "debuginfo"
+
+[profile.dev]
+debug = 0
+
+[profile.release.package.kolonka-bridge-compat]
+opt-level = 1
+codegen-units = 64
+
+[profile.release.package.kolonka-panel]
+opt-level = 1
+codegen-units = 64
+
+[profile.release.package.kolonka-dialogue]
+opt-level = 1
+codegen-units = 64
+
+[profile.release.package.kolonka-media]
+opt-level = 1
+codegen-units = 64
+
+[profile.release.package.kolonka-memory]
+opt-level = 1
+codegen-units = 64
+
+[profile.release.package.kolonka-language]
+opt-level = 1
+codegen-units = 64

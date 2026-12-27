@@ -1,4 +1,4 @@
-# CPython signatures, imports and data for rust/bridge/src/store.rs.
+# CPython signatures, imports and data for rust/bridge-compat/src/store.rs.
 """Данные станций: захваченные из HAR ответы (data/captured) и состояние устройств (data/devices)."""
 from __future__ import annotations
 import copy  # noqa: F401 - exported to Rust

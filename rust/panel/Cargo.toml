@@ -1,4 +1,5 @@
 [package]
+workspace = "../core"
 name = "kolonka-panel"
 version.workspace = true
 edition.workspace = true

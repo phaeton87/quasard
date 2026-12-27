@@ -1,4 +1,4 @@
-# CPython signatures, imports and data for rust/bridge/src/transport.rs.
+# CPython signatures, imports and data for rust/bridge-compat/src/transport.rs.
 """Two Rust HTTP/1 listeners, one ASGI application, model set and scheduler."""
 from __future__ import annotations
 import asyncio  # noqa: F401 - exported to Rust

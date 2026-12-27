@@ -1,4 +1,4 @@
-# CPython signatures, imports and data for rust/bridge/src/asr_weights.rs.
+# CPython signatures, imports and data for rust/bridge-compat/src/asr_weights.rs.
 """Хранение весов CPU GigaAM без изменения типа вычислений."""
 import torch
 from torch import nn

@@ -1,4 +1,4 @@
-# CPython signatures, imports and data for rust/bridge/src/uniproxy.rs.
+# CPython signatures, imports and data for rust/bridge-compat/src/uniproxy.rs.
 """Эмуляция uniproxy: WebSocket /uni.ws (JSON-протокол SpeechKit, как в прошивке 1.56).
 
 Сценарий голосового запроса (по HAR):

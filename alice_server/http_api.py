@@ -1,4 +1,4 @@
-# CPython signatures, imports and data for rust/bridge/src/http_api.rs.
+# CPython signatures, imports and data for rust/bridge-compat/src/http_api.rs.
 """HTTP-эндпоинты Яндекса, к которым ходит станция при старте.
 
 Маршрутизация по пути; хост берётся из заголовка Host или из префикса пути

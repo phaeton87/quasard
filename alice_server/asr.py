@@ -1,4 +1,4 @@
-# CPython signatures, imports and data for rust/bridge/src/asr.rs.
+# CPython signatures, imports and data for rust/bridge-compat/src/asr.rs.
 """Распознавание речи (локальный GigaAM или совместимый HTTP-сервер) и детектор конца фразы (Silero VAD).
 
 Настоящий uniproxy сам решает, когда пользователь договорил: шлёт ASR.Result c

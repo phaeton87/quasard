@@ -1,4 +1,4 @@
-# CPython signatures, imports and data for rust/bridge/src/config.rs.
+# CPython signatures, imports and data for rust/bridge-compat/src/config.rs.
 """Конфигурация: config.toml в корне проекта + переопределение через переменные окружения.
 
 Переменная окружения ALICE_<СЕКЦИЯ>_<КЛЮЧ> перекрывает значение из файла,

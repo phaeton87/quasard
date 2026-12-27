@@ -138,13 +138,15 @@ class ValidationInventoryMath(unittest.TestCase):
         self.assertIn("tools/ghost.sh", sample)
 
     def test_rust_inventory_excludes_local_config_and_binary(self):
-        for path in ("Cargo.toml", "Cargo.lock", "rust/core/Cargo.toml", "rust/proxy/src/main.rs"):
+        for path in ("Cargo.toml", "Cargo.lock", "rust/core/Cargo.toml", "rust/core/Cargo.lock", "rust/proxy/src/main.rs"):
             self.assertTrue(self.mod.mirrorable_path(path))
         for path in ("rust/dev.toml", "config.toml", "kolonka_native.so", "bin/kolonka-proxy", "bin/kolonka-cli"):
             self.assertFalse(self.mod.mirrorable_path(path))
 
     def test_rust_replaced_executable_and_mapping_are_stale(self):
-        with tempfile.TemporaryDirectory() as td:
+        # A release can be checked from either side of the native cutover.
+        with tempfile.TemporaryDirectory() as td, patch.dict(os.environ, KOLONKA_ROOT=td):
+            self.mod = _load()
             root = Path(td)
             (root / "bin").mkdir()
             (root / "12").mkdir()
@@ -169,6 +171,33 @@ class ValidationInventoryMath(unittest.TestCase):
                 self.assertFalse(self.mod.rust_artifact_matches("12", unit, root, root))
             for unit in clients:
                 self.assertFalse(self.mod.rust_artifact_matches("12", unit, root, root))
+
+    def test_standalone_bridge_requires_native_binary_and_ort(self):
+        with tempfile.TemporaryDirectory() as td, patch.dict(os.environ, KOLONKA_ROOT=td):
+            root = Path(td)
+            for subdir in ("tools/units", "bin", "lib", "12"):
+                (root / subdir).mkdir(parents=True)
+            unit = "kolonka-bridge.service"
+            (root / "tools/units" / unit).write_text("ExecStart=/opt/kolonka/bin/kolonka-bridge\n")
+            mod = _load()
+            exe = root / "bin/kolonka-bridge"
+            exe.touch()
+            (root / "12/exe").hardlink_to(exe)
+            lib = root / "lib/libonnxruntime.so.1.22.0"
+            lib.touch()
+            st = lib.stat()
+            dev = f"{os.major(st.st_dev):x}:{os.minor(st.st_dev):x}"
+            maps = root / "12/maps"
+            row = f"1-2 r-xp 0000 {dev} {st.st_ino} {lib}\n"
+            args = ("12", unit, root, root)
+            maps.write_text(row)
+            self.assertTrue(mod.rust_artifact_matches(*args))
+            maps.write_text(row + "/lib/libpython3.so\n")
+            self.assertFalse(mod.rust_artifact_matches(*args))
+            maps.write_text(row)
+            (root / "new").touch()
+            (root / "new").replace(lib)
+            self.assertFalse(mod.rust_artifact_matches(*args))
 
     def test_native_vacuum_requires_matching_binary(self):
         with patch.dict(os.environ, KOLONKA_ROOT=str(TOOLS.parent)):

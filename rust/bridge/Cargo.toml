@@ -4,7 +4,35 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
+[[bin]]
+name = "kolonka-bridge"
+path = "src/main.rs"
+
 [dependencies]
-kolonka-interop = { path = "../interop" }
+anyhow = "1"
+kolonka-station = { path = "../station" }
 kolonka-speech = { path = "../speech" }
 kolonka-vad = { path = "../vad" }
+axum = { version = "0.8", features = ["ws","json","query","form"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots","stream","json","multipart"] }
+tokio = { version = "1", features = ["fs","macros","rt-multi-thread","net","io-util","signal","sync","time","process"] }
+tokio-util = { version = "0.7", features = ["io","rt"] }
+tokio-tungstenite = "0.29"
+tokio-rustls = {version = "0.26", default-features = false, features = ["aws_lc_rs","tls12"]}
+hyper-util = { version = "0.1",features=["tokio","service","server-auto","http1"] }
+rustls-pemfile = "2"
+serde_json.workspace = true
+toml = "0.9"
+chrono = "0.4"
+chrono-tz = "0.10"
+rusqlite = {version = "0.37",features=["bundled","serde_json"]}
+regex = "1"
+openssl = "0.10"
+uuid = {version="1",features=["v4","v5"]}
+base64 = "0.22"
+async-stream = "0.3"
+futures-util = "0.3"
+url = "2"
+
+[dev-dependencies]
+tempfile = "3"

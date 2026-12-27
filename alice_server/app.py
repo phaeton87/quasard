@@ -1,4 +1,4 @@
-# CPython signatures, imports and data for rust/bridge/src/app.rs.
+# CPython signatures, imports and data for rust/bridge-compat/src/app.rs.
 from __future__ import annotations
 import asyncio  # noqa: F401 - exported to Rust
 import uuid  # noqa: F401 - exported to Rust

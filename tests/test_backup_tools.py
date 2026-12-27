@@ -63,7 +63,7 @@ class BackupTools(unittest.TestCase):
         subprocess.check_call(["git", "-C", str(prod), "-c", "user.name=Test", "-c", "user.email=test@localhost", "commit", "-qm", "fixture"])
         original = git("rev-parse", "HEAD")
         (prod / "rust/core/src").mkdir(parents=True)
-        rust = ["Cargo.toml", "Cargo.lock", "rust/core/Cargo.toml", "rust/core/src/lib.rs"]
+        rust = ["Cargo.toml", "Cargo.lock", "rust/core/Cargo.toml", "rust/core/Cargo.lock", "rust/core/src/lib.rs"]
         for rel in rust:
             (prod / rel).write_text("tracked")
         subprocess.check_call(["git", "-C", str(prod), "add", *rust])

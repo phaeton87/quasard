@@ -101,10 +101,19 @@ fn sources(dir: &Path, since: f64) -> Result<()> {
 }
 fn bridge(root: &Path, pid: u32, since: f64) -> Result<()> {
     let maps = fs::read_to_string(format!("/proc/{pid}/maps"))?;
-    library(&maps, &root.join("kolonka_native.so"))?;
+    let unit = fs::read_to_string(root.join("tools/units/kolonka-bridge.service"))?;
+    if unit
+        .lines()
+        .any(|line| line == "ExecStart=/opt/kolonka/bin/kolonka-bridge")
+    {
+        native(root, "kolonka-bridge", pid)?;
+        fresh(&root.join("alice_server/assets/silero_vad.onnx"), since)?;
+    } else {
+        library(&maps, &root.join("kolonka_native.so"))?;
+        sources(&root.join("alice_server"), since)?;
+        fresh(&root.join("kolonka_async.py"), since)?;
+    }
     library(&maps, &root.join("lib/libonnxruntime.so.1.22.0"))?;
-    sources(&root.join("alice_server"), since)?;
-    fresh(&root.join("kolonka_async.py"), since)?;
     fresh(&root.join("config.toml"), since)?;
     let children = run("pgrep", &["-P", &pid.to_string(), "-x", "kolonka-asr"])
         .context("GigaAM worker unavailable")?;

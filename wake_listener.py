@@ -1,4 +1,4 @@
-# CPython signatures, imports and data for rust/bridge/src/wake_listener.rs.
+# CPython signatures, imports and data for rust/bridge-compat/src/wake_listener.rs.
 """Прерывание ответа через Vosk. Активацией «Алиса» управляет сама станция."""
 from __future__ import annotations
 import asyncio

@@ -45,3 +45,5 @@ tts_bench/
 /models/gigaam-v3_e2e_rnnt/
 /bin/kolonka-vacuum
 /bin/kolonka-liveness
+/bin/kolonka-bridge
+/rust/core/target/

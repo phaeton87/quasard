@@ -1,4 +1,4 @@
-# CPython signatures, imports and data for rust/bridge/src/audio.rs.
+# CPython signatures, imports and data for rust/bridge-compat/src/audio.rs.
 """Работа с аудио: разбор/сборка Ogg, декодирование Opus, кодирование ответа TTS.
 
 Станция шлёт микрофон как Ogg/Opus 16 кГц моно (по одной Ogg-странице в бинарном

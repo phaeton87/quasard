@@ -1,4 +1,4 @@
-# CPython signatures, imports and data for rust/bridge/src/quiet_speech.rs.
+# CPython signatures, imports and data for rust/bridge-compat/src/quiet_speech.rs.
 """Acoustic evidence for low-level speech. One row per 32 ms of 16 kHz audio."""
 import numpy as np
 import kolonka_native as _rust

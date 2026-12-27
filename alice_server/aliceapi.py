@@ -1,4 +1,4 @@
-# CPython signatures, imports and data for rust/bridge/src/aliceapi.rs.
+# CPython signatures, imports and data for rust/bridge-compat/src/aliceapi.rs.
 """Бинарный protobuf-протокол uniproxy («proto Alice API») — им говорят прошивки 3.x.
 
 Кадр: бинарный WS-фрейм "AAPI" + сериализованный NAlice.NAliceApi.TClientMessage / TServerMessage.

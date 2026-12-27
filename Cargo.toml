@@ -1,5 +1,9 @@
 [workspace]
-members = ["rust/proxy", "rust/core", "rust/interop", "rust/bridge", "rust/panel", "rust/dialogue", "rust/media", "rust/memory", "rust/language", "rust/cli", "rust/wake", "rust/tts", "rust/asr", "rust/vacuum", "rust/station", "rust/speech", "rust/vad", "rust/health"]
+members = [
+    "rust/bridge", "rust/station", "rust/proxy", "rust/cli", "rust/health",
+    "rust/wake", "rust/tts", "rust/asr", "rust/vacuum", "rust/speech", "rust/vad",
+]
+exclude = ["rust/core", "rust/interop", "rust/bridge-compat", "rust/panel", "rust/dialogue", "rust/media", "rust/memory", "rust/language"]
 resolver = "3"
 
 [workspace.package]
@@ -16,30 +20,6 @@ strip = "debuginfo"
 
 [profile.dev]
 debug = 0
-
-[profile.release.package.kolonka-bridge]
-opt-level = 1
-codegen-units = 64
-
-[profile.release.package.kolonka-panel]
-opt-level = 1
-codegen-units = 64
-
-[profile.release.package.kolonka-dialogue]
-opt-level = 1
-codegen-units = 64
-
-[profile.release.package.kolonka-media]
-opt-level = 1
-codegen-units = 64
-
-[profile.release.package.kolonka-memory]
-opt-level = 1
-codegen-units = 64
-
-[profile.release.package.kolonka-language]
-opt-level = 1
-codegen-units = 64
 
 [profile.release.package.torch-sys]
 opt-level = 0

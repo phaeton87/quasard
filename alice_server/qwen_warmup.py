@@ -1,4 +1,4 @@
-# CPython signatures, imports and data for rust/bridge/src/qwen_warmup.rs.
+# CPython signatures, imports and data for rust/bridge-compat/src/qwen_warmup.rs.
 """Cross-bridge warmup reuse only for a live, unchanged local Strata generation."""
 import contextlib  # noqa: F401 - exported to Rust
 import hashlib  # noqa: F401 - exported to Rust

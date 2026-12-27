@@ -93,7 +93,8 @@ fn mirrorable(key: &str) -> bool {
             | "alice_server/assets/SILERO_VAD_LICENSE"
             | "android/res/layout/layout_chat.xml"
             | "downloads/version.json"
-    ) || (key.starts_with("rust/") && (key.ends_with(".rs") || key.ends_with("/Cargo.toml")))
+    ) || (key.starts_with("rust/")
+        && (key.ends_with(".rs") || key.ends_with("/Cargo.toml") || key.ends_with("/Cargo.lock")))
         || matches!(
             path.extension().and_then(|s| s.to_str()),
             Some(
@@ -141,6 +142,7 @@ fn validation_filter() {
     for file in [
         "Cargo.lock",
         "rust/health/Cargo.toml",
+        "rust/core/Cargo.lock",
         "rust/a/b.rs",
         "alice_server/app.py",
         "downloads/version.json",

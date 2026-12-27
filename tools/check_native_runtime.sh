@@ -40,6 +40,7 @@ for name in cli proxy vacuum wake tts; do
     esac
 done
 bridge=$(pid_of bridge)
+check_binary bridge "$bridge"
 check_mapping "$bridge" "$root/lib/libonnxruntime.so.1.22.0"
 mapfile -t children < <(pgrep -P "$bridge" -x kolonka-asr)
 if [[ ${#children[@]} != 1 ]]; then

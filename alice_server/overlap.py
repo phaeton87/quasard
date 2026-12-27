@@ -1,4 +1,4 @@
-# CPython signatures, imports and data for rust/bridge/src/overlap.rs.
+# CPython signatures, imports and data for rust/bridge-compat/src/overlap.rs.
 """Local interference reduction for a single voice request, mono PCM at 16 kHz."""
 import numpy as np  # noqa: F401 - exported to Rust
 import kolonka_native as _rust
