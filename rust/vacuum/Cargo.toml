@@ -1,0 +1,18 @@
+[package]
+name = "kolonka-vacuum"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow = "1"
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots", "json"] }
+tokio = { version = "1", features = ["macros", "rt", "time", "net", "io-util", "sync"] }
+rumqttc = { version = "0.25", default-features = false, features = ["use-rustls-no-provider"] }
+rustls = {version="0.23", default-features=false,features=["ring","tls12","std"]}
+serde.workspace = true
+serde_json.workspace = true
+base64 = "0.22"
+crc32fast = "1"
+openssl = "0.10"

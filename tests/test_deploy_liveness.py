@@ -158,7 +158,7 @@ class ValidationInventoryMath(unittest.TestCase):
             st = so.stat()
             dev = f"{os.major(st.st_dev):x}:{os.minor(st.st_dev):x}"
             (root / "12/maps").write_text(f"1-2 r-xp 0000 {dev} {st.st_ino} {so}\n")
-            clients = ("kolonka-bridge.service", "kolonka-tts.service", "kolonka-wake.service", "kolonka-vacuum.service")
+            clients = ("kolonka-bridge.service",)
             for unit in clients:
                 self.assertTrue(self.mod.rust_artifact_matches("12", unit, root, root))
             for unit, path in (("kolonka-proxy.service", exe), ("kolonka-cli.service", cli),
@@ -169,6 +169,55 @@ class ValidationInventoryMath(unittest.TestCase):
                 self.assertFalse(self.mod.rust_artifact_matches("12", unit, root, root))
             for unit in clients:
                 self.assertFalse(self.mod.rust_artifact_matches("12", unit, root, root))
+
+    def test_native_vacuum_requires_matching_binary(self):
+        with patch.dict(os.environ, KOLONKA_ROOT=str(TOOLS.parent)):
+            mod = _load()
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "bin").mkdir()
+            (root / "1").mkdir()
+            exe = root / "bin/kolonka-vacuum"
+            exe.touch()
+            (root / "1/exe").hardlink_to(exe)
+            maps = root / "1/maps"
+            maps.write_text("libssl.so\n")
+            self.assertTrue(mod.rust_artifact_matches("1", "kolonka-vacuum.service", root, root))
+            maps.write_text("libpython.so\n")
+            self.assertFalse(mod.rust_artifact_matches("1", "kolonka-vacuum.service", root, root))
+            maps.write_text("libssl.so\n")
+            (root / "new").touch()
+            (root / "new").replace(exe)
+            self.assertFalse(mod.rust_artifact_matches("1", "kolonka-vacuum.service", root, root))
+
+    def test_native_voice_requires_executable_and_loaded_library_inodes(self):
+        with patch.dict(os.environ, KOLONKA_ROOT=str(TOOLS.parent)):
+            self.mod = _load()
+        for name, names in (("kolonka-wake", ["libvosk.so"]), ("kolonka-tts", ["libtorch_cpu.so", "libc10.so"])):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as td:
+                root = Path(td)
+                for subdir in ("bin", "lib", "42"):
+                    (root / subdir).mkdir()
+                exe = root / "bin" / name
+                exe.write_bytes(b"exe")
+                (root / "42/exe").hardlink_to(exe)
+                rows = []
+                for lib in names:
+                    path = root / "lib" / lib
+                    path.write_bytes(b"library")
+                    st = path.stat()
+                    dev = f"{os.major(st.st_dev):x}:{os.minor(st.st_dev):x}"
+                    rows.append(f"1-2 r-xp 0000 {dev} {st.st_ino} {path}\n")
+                maps = root / "42/maps"
+                maps.write_text("".join(rows))
+                args = ("42", name + ".service", root, root)
+                self.assertTrue(self.mod.rust_artifact_matches(*args))
+                maps.write_text("".join(rows) + "libpython3.so\n")
+                self.assertFalse(self.mod.rust_artifact_matches(*args))
+                maps.write_text("".join(rows))
+                (root / "new").touch()
+                (root / "new").replace(path)
+                self.assertFalse(self.mod.rust_artifact_matches(*args))
 
     def test_inventories_filter_mirrorable_skips_toml_ghost(self):
         div_prod, _ = self.mod.inventories_diverge(

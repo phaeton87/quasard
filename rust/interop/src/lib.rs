@@ -125,6 +125,12 @@ impl Value {
     pub fn items(&self) -> PyResult<Items> {
         Python::attach(|py| Ok(Items(self.0.bind(py).try_iter()?.unbind())))
     }
+    pub fn string_value(&self) -> Option<String> {
+        Python::attach(|py| self.0.extract::<String>(py).ok())
+    }
+    pub fn byte_vec(&self) -> PyResult<Vec<u8>> {
+        Python::attach(|py| Ok(self.0.bind(py).cast::<PyBytes>()?.as_bytes().to_vec()))
+    }
     pub fn truth(&self) -> PyResult<bool> {
         Python::attach(|py| self.0.bind(py).is_truthy())
     }
@@ -306,4 +312,7 @@ impl Scope {
 
 pub fn unknown(name: &str) -> PyErr {
     PyNameError::new_err(format!("unknown Rust handler {name}"))
+}
+pub fn blocking<T: Send>(run: impl FnOnce() -> std::io::Result<T> + Send) -> PyResult<T> {
+    Python::attach(|py| py.detach(run)).map_err(PyErr::from)
 }

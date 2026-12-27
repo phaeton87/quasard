@@ -203,7 +203,27 @@ def enter_epoch_for(unit: str) -> float:
 RUST_MODULE_SERVICES = {
     "kolonka-bridge.service", "kolonka-wake.service", "kolonka-tts.service", "kolonka-vacuum.service"
 }
-RUST_SERVICES = RUST_MODULE_SERVICES | {"kolonka-proxy.service", "kolonka-cli.service"}
+RUST_BINARIES = {"kolonka-proxy.service", "kolonka-cli.service"}
+# Pre-release checks inspect the currently published units, even when the
+# development copy already contains a new executable.
+for _voice in ("kolonka-wake", "kolonka-tts", "kolonka-vacuum"):
+    _unit = _voice + ".service"
+    _file = ROOT / "tools" / "units" / _unit
+    if _file.is_file() and f"ExecStart=/opt/kolonka/bin/{_voice}" in _file.read_text().splitlines():
+        RUST_MODULE_SERVICES.remove(_unit)
+        RUST_BINARIES.add(_unit)
+RUST_SERVICES = RUST_MODULE_SERVICES | RUST_BINARIES
+
+
+def mapped_library_matches(library, maps):
+    st = library.stat()
+    for row in maps.splitlines():
+        fields = row.split(maxsplit=5)
+        if len(fields) == 6 and fields[5] == str(library):
+            major, minor = fields[3].split(":")
+            return (int(fields[4]) == st.st_ino
+                    and os.makedev(int(major, 16), int(minor, 16)) == st.st_dev)
+    return False
 
 
 def rust_artifact_matches(pid, unit, root=ROOT, proc=Path("/proc")):
@@ -211,20 +231,27 @@ def rust_artifact_matches(pid, unit, root=ROOT, proc=Path("/proc")):
     if not pid or not pid.isdigit() or pid == "0":
         return False
     try:
-        if unit in {"kolonka-proxy.service", "kolonka-cli.service"}:
+        if unit in RUST_BINARIES:
             binary = root / "bin" / unit.removesuffix(".service")
-            return not binary.is_symlink() and (proc / pid / "exe").samefile(binary)
+            if binary.is_symlink() or not (proc / pid / "exe").samefile(binary):
+                return False
+            if unit in {"kolonka-wake.service", "kolonka-tts.service", "kolonka-vacuum.service"}:
+                maps = (proc / pid / "maps").read_text()
+                if any(word in maps for word in ("libpython", "kolonka_native.so", "/.venv")):
+                    return False
+                if unit == "kolonka-vacuum.service":
+                    return True
+                libs = ("libvosk.so",) if unit == "kolonka-wake.service" else ("libtorch_cpu.so", "libc10.so")
+                for name in libs:
+                    path = root / "lib" / name
+                    if path.is_symlink() or not mapped_library_matches(path, maps):
+                        return False
+            return True
         if unit in RUST_MODULE_SERVICES:
             library = root / "kolonka_native.so"
             if library.is_symlink():
                 return False
-            st = library.stat()
-            for row in (proc / pid / "maps").read_text().splitlines():
-                fields = row.split(maxsplit=5)
-                if len(fields) == 6 and fields[5] == str(library):
-                    major, minor = fields[3].split(":")
-                    return (int(fields[4]) == st.st_ino
-                            and os.makedev(int(major, 16), int(minor, 16)) == st.st_dev)
+            return mapped_library_matches(library, (proc / pid / "maps").read_text())
     except (OSError, ValueError):
         return False
     return False

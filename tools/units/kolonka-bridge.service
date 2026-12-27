@@ -8,6 +8,8 @@ Type=simple
 WorkingDirectory=/opt/kolonka
 Environment=PYTHONUNBUFFERED=1
 Environment=KOLONKA_ENGINE=rust
+Environment=KOLONKA_NATIVE_ASR=1
+Environment=KOLONKA_ORT_LIBRARY=/opt/kolonka/lib/libonnxruntime.so.1.22.0
 Environment=PYTHONIOENCODING=utf-8
 Environment=TORCH_HOME=/opt/kolonka/.cache/torch
 Environment=ZGPD_BASE=http://127.0.0.1:8001

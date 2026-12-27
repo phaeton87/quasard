@@ -17,6 +17,7 @@ mod asr_weights;
 mod audio;
 mod config;
 mod http_api;
+mod local_asr;
 mod overlap;
 mod protocol;
 mod quiet_speech;

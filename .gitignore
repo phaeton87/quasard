@@ -37,3 +37,10 @@ tts_bench/
 /kolonka_native.so
 /bin/kolonka-proxy
 /bin/kolonka-cli
+/bin/kolonka-wake
+/bin/kolonka-tts
+/bin/kolonka-asr
+/lib/*.so*
+/models/silero-v5_6_ru/
+/models/gigaam-v3_e2e_rnnt/
+/bin/kolonka-vacuum

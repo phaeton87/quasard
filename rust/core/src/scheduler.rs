@@ -1,5 +1,6 @@
 //! Transactions run on the existing sqlite3.Connection. In particular the job
 //! snapshot, outbox and reschedule must never use independent connections.
+use kolonka_station::scheduler;
 use pyo3::{
     exceptions::PyValueError,
     prelude::*,
@@ -77,10 +78,8 @@ pub fn fire_due(
                 }
                 Err(err) => return Err(err),
             }
-        } else if matches!(kind.as_str(), "timer" | "alarm" | "pomodoro") {
-            "ringing"
         } else {
-            "notifying"
+            scheduler::one_shot_status(&kind)
         };
         db.call_method1(
             "execute",
@@ -114,31 +113,19 @@ pub fn timer_changes<'py>(
         let vals = PyDict::new(py);
         let due = job.get_item("due")?.extract::<f64>()?;
         let remaining = job.get_item("remaining")?.extract::<f64>()?;
-        match (action, current.as_str()) {
-            ("pause", "active") if due > now => {
-                vals.set_item("status", "paused")?;
-                vals.set_item("remaining", due - now)?;
-            }
-            ("resume", "paused") if remaining > 0. => {
-                vals.set_item("status", "active")?;
-                vals.set_item("due", now + remaining)?;
-            }
-            ("shift", "paused") | ("shift", "active") if current == "paused" || due > now => {
-                let before = if current == "paused" {
-                    remaining
-                } else {
-                    due - now
-                };
-                let after = before + delta;
-                if before <= 0. || !after.is_finite() || after <= 0. || after > 366. * 86400. {
-                    return Err(PyValueError::new_err("invalid timer duration"));
-                }
-                vals.set_item("remaining", after)?;
-                if current == "active" {
-                    vals.set_item("due", due + delta)?;
-                }
-            }
-            _ => continue,
+        let Some(change) = scheduler::timer_change(action, &current, now, due, remaining, delta)
+            .map_err(PyValueError::new_err)?
+        else {
+            continue;
+        };
+        if let Some(status) = change.status {
+            vals.set_item("status", status)?;
+        }
+        if let Some(due) = change.due {
+            vals.set_item("due", due)?;
+        }
+        if let Some(remaining) = change.remaining {
+            vals.set_item("remaining", remaining)?;
         }
         changes.append((job, vals))?;
     }
@@ -217,33 +204,20 @@ pub fn pending<'py>(db: &Bound<'py, PyAny>, now: f64) -> PyResult<Bound<'py, PyL
 }
 
 #[pyclass(frozen, module = "kolonka_native")]
-pub struct DeliveryPolicy {
-    #[pyo3(get)]
-    urgent: bool,
-    critical: bool,
-    cooling_down: bool,
-}
-
-fn urgent_kind(kind: &str) -> bool {
-    matches!(kind, "alarm" | "timer" | "pomodoro")
-}
-
+pub struct DeliveryPolicy(scheduler::DeliveryPolicy);
 #[pymethods]
 impl DeliveryPolicy {
     #[new]
     fn new(kind: &str, age: f64, attempts: u64, overdue: f64) -> Self {
-        let critical = urgent_kind(kind);
-        Self {
-            urgent: critical && age > 10.,
-            critical,
-            cooling_down: attempts >= 5 && overdue < 300.,
-        }
+        Self(scheduler::DeliveryPolicy::new(kind, age, attempts, overdue))
     }
-
+    #[getter]
+    fn urgent(&self) -> bool {
+        self.0.urgent
+    }
     fn interrupt(&self, previous_kind: &str, same: bool) -> bool {
-        self.urgent && !same && !urgent_kind(previous_kind)
+        self.0.interrupt(previous_kind, same)
     }
-
     fn decide(
         &self,
         quiet: bool,
@@ -252,33 +226,6 @@ impl DeliveryPolicy {
         playing: bool,
         defers: usize,
     ) -> &'static str {
-        if !online || self.cooling_down || (quiet && !self.critical) || (busy && !self.urgent) {
-            "wait"
-        } else if !self.critical && playing && defers < 2 {
-            "defer"
-        } else {
-            "send"
-        }
+        self.0.decide(quiet, online, busy, playing, defers)
     }
-}
-
-#[test]
-fn delivery_priorities() {
-    let ordinary = DeliveryPolicy::new("reminder", 100., 0, 0.);
-    assert_eq!(ordinary.decide(false, true, false, true, 1), "defer");
-    assert_eq!(ordinary.decide(false, true, false, true, 2), "send");
-    assert_eq!(ordinary.decide(true, true, false, false, 0), "wait");
-    let alarm = DeliveryPolicy::new("alarm", 10.01, 0, 0.);
-    assert!(alarm.interrupt("reminder", false));
-    assert!(!alarm.interrupt("alarm", false));
-    assert!(!alarm.interrupt("reminder", true));
-    assert_eq!(alarm.decide(true, true, true, true, 0), "send");
-    assert_eq!(
-        DeliveryPolicy::new("timer", 10., 0, 0.).decide(false, true, true, false, 0),
-        "wait"
-    );
-    assert_eq!(
-        DeliveryPolicy::new("timer", 40., 5, 299.).decide(false, true, false, false, 0),
-        "wait"
-    );
 }

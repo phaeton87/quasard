@@ -57,195 +57,71 @@ pub fn run(name: &str, s: Scope) -> PyResult<Value> {
     }
 }
 
-fn handle_silerovad_init(s: Scope) -> Body {
-    s.set("onnxruntime", s.import("onnxruntime", 0, "")?)?;
-    s.set("opts", s.get("onnxruntime")?.m("SessionOptions", vec![])?)?;
+static VAD: std::sync::Mutex<Option<kolonka_vad::Vad>> = std::sync::Mutex::new(None);
 
-    {
-        let value = v(1i64);
-        {
-            let value = value.clone();
-            s.get("opts")?.field("inter_op_num_threads", value)?;
+fn handle_silerovad_init(s: Scope) -> Body {
+    let model = s
+        .get("str")?
+        .call(vec![s.get("self")?.attr("MODEL")?])?
+        .string_value()
+        .ok_or_else(|| std::io::Error::other("missing VAD model"))?;
+    blocking(move || {
+        let mut session = VAD
+            .lock()
+            .map_err(|_| std::io::Error::other("VAD lock poisoned"))?;
+        if session.is_none() {
+            let library = std::env::var_os("KOLONKA_ORT_LIBRARY")
+                .map(std::path::PathBuf::from)
+                .unwrap_or_else(|| "/opt/kolonka/lib/libonnxruntime.so.1.22.0".into());
+            *session = Some(
+                kolonka_vad::Vad::load(&library, std::path::Path::new(&model))
+                    .map_err(std::io::Error::other)?,
+            );
         }
-        {
-            let value = value.clone();
-            s.get("opts")?.field("intra_op_num_threads", value)?;
-        }
-    }
-    {
-        let value = v(4i64);
-        s.get("opts")?.field("log_severity_level", value)?;
-    }
-    {
-        let value = s.get("onnxruntime")?.attr("InferenceSession")?.kw(
-            vec![s.get("str")?.call(vec![s.get("self")?.attr("MODEL")?])?],
-            vec![
-                ("providers", list(vec![v("CPUExecutionProvider")])?),
-                ("sess_options", s.get("opts")?),
-            ],
-        )?;
-        s.get("self")?.field("_session", value)?;
-    }
-    {
-        let value = s.get("threading")?.m("Lock", vec![])?;
-        s.get("self")?.field("_lock", value)?;
-    }
+        Ok(())
+    })?;
     Ok(Flow::Next)
 }
 
-fn handle_silerovad_new_state(s: Scope) -> Body {
-    return Ok(Flow::Return(dict(vec![
-        (
-            v("h"),
-            s.get("np")?.attr("zeros")?.kw(
-                vec![tuple(vec![v(1i64), v(1i64), v(128i64)])?],
-                vec![("dtype", s.get("np")?.attr("float32")?)],
-            )?,
-        ),
-        (
-            v("c"),
-            s.get("np")?.attr("zeros")?.kw(
-                vec![tuple(vec![v(1i64), v(1i64), v(128i64)])?],
-                vec![("dtype", s.get("np")?.attr("float32")?)],
-            )?,
-        ),
-        (
-            v("ctx"),
-            s.get("np")?.attr("zeros")?.kw(
-                vec![s.get("self")?.attr("CONTEXT")?],
-                vec![("dtype", s.get("np")?.attr("float32")?)],
-            )?,
-        ),
-    ])?));
-    Ok(Flow::Next)
+fn handle_silerovad_new_state(_: Scope) -> Body {
+    let state = kolonka_vad::State::default();
+    Ok(Flow::Return(dict(vec![(
+        v("recurrent"),
+        bytes(&state.to_bytes()),
+    )])?))
 }
 
 fn handle_silerovad_probs(s: Scope) -> Body {
-    s.set(
-        "n",
-        op(
-            "floordiv",
-            vec![
-                s.get("len")?.call(vec![s.get("pcm")?])?,
-                s.get("self")?.attr("WINDOW")?,
-            ],
-        )?,
-    )?;
-
-    if op("eq", vec![s.get("n")?, v(0i64)])?.truth()? {
-        return Ok(Flow::Return(s.get("np")?.attr("zeros")?.kw(
-            vec![v(0i64)],
-            vec![("dtype", s.get("np")?.attr("float32")?)],
-        )?));
-    }
-    s.set(
-        "windows",
-        s.get("np")?
-            .attr("asarray")?
-            .kw(
-                vec![s.get("pcm")?.at(slice(
-                    none(),
-                    op("mul", vec![s.get("n")?, s.get("self")?.attr("WINDOW")?])?,
-                    none(),
-                )?)?],
-                vec![("dtype", s.get("np")?.attr("float32")?)],
-            )?
-            .m("reshape", vec![s.get("n")?, s.get("self")?.attr("WINDOW")?])?,
-    )?;
-
-    s.set(
-        "prev",
-        s.get("np")?.attr("concatenate")?.kw(
-            vec![list(vec![
-                s.get("state")?
-                    .at(v("ctx"))?
-                    .at(tuple(vec![none(), slice(none(), none(), none())?])?)?,
-                s.get("windows")?.at(tuple(vec![
-                    slice(none(), op("neg", vec![v(1i64)])?, none())?,
-                    slice(
-                        op("neg", vec![s.get("self")?.attr("CONTEXT")?])?,
-                        none(),
-                        none(),
-                    )?,
-                ])?)?,
-            ])?],
-            vec![("axis", v(0i64))],
-        )?,
-    )?;
-
-    s.set(
-        "batch",
-        s.get("np")?.attr("concatenate")?.kw(
-            vec![list(vec![s.get("prev")?, s.get("windows")?])?],
-            vec![("axis", v(1i64))],
-        )?,
-    )?;
-
-    {
-        let manager = s.get("self")?.attr("_lock")?;
-        let entered = manager.m("__enter__", vec![])?;
-        let pending: Body = (|| -> Body {
-            {
-                let [part0, part1, part2] = s
-                    .get("self")?
-                    .attr("_session")?
-                    .m(
-                        "run",
-                        vec![
-                            none(),
-                            dict(vec![
-                                (v("input"), s.get("batch")?),
-                                (v("h"), s.get("state")?.at(v("h"))?),
-                                (v("c"), s.get("state")?.at(v("c"))?),
-                            ])?,
-                        ],
-                    )?
-                    .unpack()?;
-                s.set("out", part0)?;
-                {
-                    let value = part1;
-                    s.get("state")?.put(v("h"), value)?;
-                }
-                {
-                    let value = part2;
-                    s.get("state")?.put(v("c"), value)?;
-                }
-            }
-            Ok(Flow::Next)
-        })();
-        let suppress = manager.m("__exit__", exit_args(&pending))?;
-        if pending.is_ok() || !suppress.truth()? {
-            match pending? {
-                Flow::Next => {}
-                other => return Ok(other),
-            }
-        }
-    }
-    {
-        let value = s
-            .get("windows")?
-            .at(tuple(vec![
-                op("neg", vec![v(1i64)])?,
-                slice(
-                    op("neg", vec![s.get("self")?.attr("CONTEXT")?])?,
-                    none(),
-                    none(),
-                )?,
-            ])?)?
-            .m("copy", vec![])?;
-        s.get("state")?.put(v("ctx"), value)?;
-    }
-    return Ok(Flow::Return(
-        s.get("np")?
-            .attr("asarray")?
-            .kw(
-                vec![s.get("out")?],
-                vec![("dtype", s.get("np")?.attr("float32")?)],
-            )?
-            .m("reshape", vec![op("neg", vec![v(1i64)])?])?
-            .at(slice(none(), s.get("n")?, none())?)?,
-    ));
-    Ok(Flow::Next)
+    let np = s.get("np")?;
+    let pcm = np
+        .m("ascontiguousarray", vec![s.get("pcm")?, v("<f4")])?
+        .m("tobytes", vec![])?
+        .byte_vec()?;
+    let state = s.get("state")?;
+    let saved = state.at(v("recurrent"))?.byte_vec()?;
+    let (next, probs) = blocking(move || {
+        use std::io::Error;
+        let samples = kolonka_vad::samples(&pcm).map_err(Error::other)?;
+        let mut state = kolonka_vad::State::from_bytes(&saved).map_err(Error::other)?;
+        let values = VAD
+            .lock()
+            .map_err(|_| Error::other("VAD lock poisoned"))?
+            .as_mut()
+            .ok_or_else(|| Error::other("VAD unavailable"))?
+            .probabilities(&samples, &mut state)
+            .map_err(Error::other)?;
+        Ok((
+            state.to_bytes(),
+            values
+                .into_iter()
+                .flat_map(f32::to_le_bytes)
+                .collect::<Vec<_>>(),
+        ))
+    })?;
+    state.put(v("recurrent"), bytes(&next))?;
+    Ok(Flow::Return(
+        np.m("frombuffer", vec![bytes(&probs), v("<f4")])?,
+    ))
 }
 
 fn handle_get_silero(s: Scope) -> Body {
@@ -1625,6 +1501,9 @@ fn handle_recognizer_ensure_gigaam(s: Scope) -> Body {
             if !s.get("self")?.attr("_model")?.is(none()) {
                 return Ok(Flow::Return(none()));
             }
+            if super::local_asr::activate(&s)? {
+                return Ok(Flow::Return(none()));
+            }
             s.set("gigaam", s.import("gigaam", 0, "")?)?;
             s.set("torch", s.import("torch", 0, "")?)?;
             s.set("name", {
@@ -1846,6 +1725,9 @@ fn handle_recognizer_ensure_gigaam(s: Scope) -> Body {
 }
 
 fn handle_recognizer_transcribe_gigaam(s: Scope) -> Body {
+    if let Some(text) = super::local_asr::recognize(&s)? {
+        return Ok(Flow::Return(v(text)));
+    }
     s.set("torch", s.import("torch", 0, "")?)?;
     s.set("m", s.get("self")?.attr("_model")?)?;
 

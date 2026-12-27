@@ -1379,12 +1379,16 @@ async fn handle_chat_events(s: Scope, io: Events) -> Body {
                 .await
                 {
                     Err(failure) if matches(&failure, s.get("TimeoutError")?) => {
-                        async {
-                            let _ = io.emit(bytes(&[10])).await?;
-                            return Ok(Flow::Continue);
-                            Ok::<Flow, PyErr>(Flow::Next)
+                        // The producer can enqueue a frame in the same loop turn
+                        // that cancels queue.get(). Prefer queued data over a
+                        // heartbeat. This coroutine is the only consumer.
+                        if s.get("queue")?.m("empty", vec![])?.truth()? {
+                            io.emit(bytes(&[10])).await?;
+                            Ok(Flow::Continue)
+                        } else {
+                            s.set("event", s.get("queue")?.m("get_nowait", vec![])?)?;
+                            Ok(Flow::Next)
                         }
-                        .await
                     }
                     value => value,
                 })? {

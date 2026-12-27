@@ -6,10 +6,8 @@ Wants=network-online.target
 [Service]
 Type=simple
 WorkingDirectory=/opt/kolonka/home
-Environment=PYTHONPATH=/opt/kolonka
 Environment=KOLONKA_ENGINE=rust
-Environment=PYTHONUNBUFFERED=1
-ExecStart=/opt/kolonka/.venv-iot/bin/python -m uvicorn vacuum_service:app --host 127.0.0.1 --port 9086
+ExecStart=/opt/kolonka/bin/kolonka-vacuum
 Restart=on-failure
 RestartSec=10
 User=root

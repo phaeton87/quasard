@@ -7,6 +7,7 @@ case "$(pwd -P)" in
   *) echo "Use a working tree under /devel" >&2; exit 2 ;;
 esac
 py="${PYO3_PYTHON:-/opt/kolonka/.venv/bin/python}"
+export KOLONKA_ORT_LIBRARY="$PWD/.cache/libtorch-2.15.0/lib/libonnxruntime.so.1.22.0"
 export PYTHONDONTWRITEBYTECODE=1
 export PYTHONPATH="$PWD/target/release:$PWD${PYTHONPATH:+:$PYTHONPATH}"
 if [[ -d .cache/browsers ]]; then

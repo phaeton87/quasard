@@ -1,5 +1,5 @@
 [Unit]
-Description=Kolonka wake-word listener (эй, говно -> диалог)
+Description=Kolonka Vosk speech interruption
 After=network-online.target kolonka-bridge.service
 Wants=network-online.target
 
@@ -7,14 +7,12 @@ Wants=network-online.target
 Type=simple
 WorkingDirectory=/opt/kolonka
 Environment=KOLONKA_ENGINE=rust
-Environment=PYTHONUNBUFFERED=1
-Environment=PYTHONIOENCODING=utf-8
 Environment=VOSK_MODEL=/opt/kolonka/models/vosk-model-small-ru-0.22
 Environment=WAKE_SENDER_PREFIX=192.168.200.
 Environment=BRIDGE_URL=http://127.0.0.1:9080
-Environment=WAKE_WORDS=говно,гавно,говна,говне,гoвно
 Environment=DEVICE_ID=FF98F0291038873B0E041767
-ExecStart=/opt/kolonka/.venv/bin/python /opt/kolonka/wake_listener.py
+ExecStartPre=/bin/bash /opt/kolonka/tools/check_voice_assets.sh wake /opt/kolonka/lib
+ExecStart=/opt/kolonka/bin/kolonka-wake
 Restart=always
 RestartSec=5
 User=root
