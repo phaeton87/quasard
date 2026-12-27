@@ -668,6 +668,7 @@ If-Range, использует прежний кэш ЗГПД с лимитом 
 
 | Каталог | Ответственность |
 | --- | --- |
+| `rust/health` | Контроль состояния служб, сайта, БД, резервных копий и установленного выпуска |
 | `rust/wake` | UDP 5999, непрерывный Vosk через C API, прерывание ответа |
 | `rust/tts` | HTTP 8778, обработка русского текста, Silero v5_6_ru на CPU, WAV 48 кГц |
 | `rust/vacuum` | HTTP 9086, авторизация Roborock, локальная сеть и MQTT, карта, проверка режима и управление |
@@ -686,7 +687,7 @@ If-Range, использует прежний кэш ЗГПД с лимитом 
 
 ### Самостоятельные службы
 
-`kolonka-wake`, `kolonka-tts`, `kolonka-vacuum`, `kolonka-proxy`, `kolonka-cli` и `kolonka-asr`
+`kolonka-wake`, `kolonka-tts`, `kolonka-vacuum`, `kolonka-proxy`, `kolonka-cli`, `kolonka-asr` и `kolonka-liveness`
 запускаются из `/opt/kolonka/bin`. Для них не требуются интерпретатор, PyO3 и
 `kolonka_native.so`. У прежних обработчиков остались привязки для контрольных тестов.
 У Qwen4 собственная служба со своим движком.
@@ -701,7 +702,7 @@ ONNX Runtime 1.22.0 CPU положите в `$LIBTORCH/lib/libonnxruntime.so.1.2
 ```bash
 export LIBTORCH="$PWD/.cache/libtorch-2.15.0" LIBTORCH_CXX11_ABI=1
 export LD_LIBRARY_PATH="$LIBTORCH/lib"
-cargo build --release --locked -p kolonka-tts -p kolonka-wake -p kolonka-asr -p kolonka-vad -p kolonka-vacuum -p kolonka-proxy -p kolonka-cli
+cargo build --release --locked -p kolonka-tts -p kolonka-wake -p kolonka-asr -p kolonka-vad -p kolonka-vacuum -p kolonka-liveness -p kolonka-proxy -p kolonka-cli
 bash tools/check_native_voice.sh
 ```
 
@@ -904,15 +905,21 @@ GigaAM, паузу облачного распознавания, движок �
 
 ## Проверка установленной версии
 
-Запустите `python3 tools/check_deploy_liveness.py`. Эту же проверку выполняет
+Запустите `/opt/kolonka/bin/kolonka-liveness`. Её также запускает
 `kolonka-liveness.timer` каждые 30 минут. Успешная разовая служба между запусками
 неактивна. Для просмотра последнего результата используйте
 `journalctl -u kolonka-liveness.service -n 35 --no-pager`.
 
+Проверка по таймеру работает на Rust. Она вызывает системные утилиты
+`systemctl`, `pgrep`, `date`, `stat`, `openssl`, `sqlite3`, `curl` и `git`.
+Она проверяет загруженные файлы, в том числе процесс GigaAM и отображение
+весов энкодера. В журнал попадают результаты проверок без текстов запросов.
+При ошибке служба возвращает ненулевой код. Автоматического перезапуска нет.
+
 - `STATION_CONNECTION` сверяет зарегистрированное устройство с открытыми соединениями на локальном `/_status`. Пустые и неопределённые подключения вызывают ошибку.
 - `STATION_ROUTE` проверяет через curl локальный HTTPS с именем сервера станции, доверенным сертификатом и ожидаемой страницей панели. Запрос идёт на loopback. Он не проверяет домашнюю сеть со стороны устройства.
 - `PANEL_ASK_AUTH` ожидает HTTP 401 при запросе без входа. Тайм-аут, ошибка сервера или неожиданный статус требуют диагностики.
-- `STALE` указывает на код, который изменился после запуска процесса. Время старта берётся с долями секунды из `ActiveEnterTimestampMonotonic` (если поле недоступно — с точностью до секунды), поэтому правка и рестарт в одну секунду не дают ложного срабатывания. Флаг `--restart` перезапускает устаревшие и остановленные службы. Сбой связи или HTTPS сам по себе перезапуска не вызывает.
+- `STALE` указывает на код, который изменился после запуска процесса. Время старта берётся с долями секунды из `ActiveEnterTimestampMonotonic` (если поле недоступно — с точностью до секунды), поэтому правка и рестарт в одну секунду не дают ложного срабатывания. У прежней ручной проверки `python3 tools/check_deploy_liveness.py` флаг `--restart` перезапускает устаревшие и остановленные службы. Сбой связи или HTTPS сам по себе перезапуска не вызывает.
 - `DRIFT` показывает несохранённые в Git изменения. Отдельно проверяются контрольная копия исходников, установленные службы, APK, база, сертификат, бэкапы и свободное место.
 
 ## Обслуживание

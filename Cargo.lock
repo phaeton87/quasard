@@ -932,6 +932,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "kolonka-liveness"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "libc",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+]
+
+[[package]]
 name = "kolonka-media"
 version = "0.1.0"
 dependencies = [

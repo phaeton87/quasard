@@ -23,7 +23,7 @@ export PYO3_BUILD_EXTENSION_MODULE=1
 cargo fmt --all --check
 # Isolate the dependency closure of the standalone services from the bridge.
 native=()
-for name in proxy cli wake tts vacuum vad asr speech station; do
+for name in proxy cli wake tts vacuum vad asr speech station liveness; do
     native+=(-p "kolonka-$name")
 done
 tree=$(cargo tree --locked --prefix none "${native[@]}")
@@ -37,5 +37,5 @@ cargo build --workspace --release --locked
 cd target/release
 ln -sfn libkolonka_native.so kolonka_native.so
 "$PYO3_PYTHON" -B -c 'import kolonka_native as k; assert k.API_VERSION == 1 and all(callable(getattr(k, name)) for name in ("run", "result_phrase", "focus_deadline"))'
-sha256sum libkolonka_native.so kolonka-proxy kolonka-cli kolonka-wake kolonka-tts kolonka-asr kolonka-vad kolonka-vacuum > kolonka.sha256
+sha256sum libkolonka_native.so kolonka-proxy kolonka-cli kolonka-wake kolonka-tts kolonka-asr kolonka-vad kolonka-vacuum kolonka-liveness > kolonka.sha256
 sha256sum --check kolonka.sha256
